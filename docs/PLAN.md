@@ -26,12 +26,13 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | DS3231 clock | done, bench | `lib/rtc`, `lib/timeconv`; step 4 |
 | 3 | Data log on flash + backfill after outages | done, bench | `lib/datalog`; step 5; design in section 12 |
 | 3 | Raw archive + dataset export on the server | done | `garden-brain` `Archive`, `server/tools/export_dataset.py` |
-| 3 | Settings module (zone limits, periods at runtime, NVS/JSON) | **todo — next** | replaces the `ZONE_*` constants in `config.h` |
-| 3 | Rain-skip survives reboot · daylight-saving rule | todo | small; rain-skip needs the clock, not uptime |
+| 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
+| 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
+| 3 | Settings from the server (CONFIG message) · calibration reported once per boot | todo | needs protocol + gateway + server changes |
 | 3 | HOA switch inputs, INA219 supply/valve current | todo | needs the MCP23017 / INA219 modules to test |
-| 3 | `ValveBank` MCP23017 backend | todo | section 4.10; frees the SPI pins |
+| 3 | `ValveBank` MCP23017 backend | **todo — next** | section 4.10; frees the SPI pins |
 | 3 | LCD + knob UI, service WiFi + OTA | todo | display choice in 4.5 |
-| 3 | Forecast and recommendations published to MQTT so they are archived | todo | section 12.4 |
+| 3 | Forecast and recommendations published to MQTT so they are archived | done (smoke-tested with a canned forecast; live Open-Meteo request never run) | `garden/brain/forecast`; `weather.csv`, `recommendations.csv` from the export |
 | 4 | Core + IO-1 schematics and layout (KiCad), enclosure | todo | after the Phase 1 results; includes the microSD socket (12.2) |
 | 4 | SD card archive on the node | todo | section 12.2 |
 | 5 | Water budget, anomaly detection, planting journal, models | todo | sections 8 and 12.4 |
@@ -41,15 +42,14 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** settings module → persist rain-skip +
-DST → publish forecast/recommendation history → MCP23017 valve backend → HOA/INA219 →
-LCD/knob UI → service WiFi/OTA → KiCad.
+**Next for a software session, in order:** MCP23017 valve backend → HOA/INA219 →
+LCD/knob UI → service WiFi/OTA → settings over the link (CONFIG) → KiCad.
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 58 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 77 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py
@@ -458,7 +458,7 @@ firmware/
 │   ├── datalog/          segment log on LittleFS used as the upload outbox (section 12); SD backend later
 │   ├── telemetry/        builds periodic and event messages
 │   ├── commands/         validates + executes remote intents
-│   ├── settings/         NVS + JSON (as in the blinds firmware)
+│   ├── settings/         key table with ranges and defaults, JSON for NVS (pure logic, host-tested)
 │   ├── display/, ui/     screens + menus, rotary_encoder reused
 │   ├── service_wifi/     on-demand AP, web UI, OTA
 │   ├── console/, app_log/   serial console and ring-buffer logger (as in the blinds firmware)
@@ -490,7 +490,8 @@ Gateway → node messages carry a rolling 32-bit counter and end with a 4-byte
 truncated HMAC-SHA-256 (shared key in `include/secrets.h`) over header + payload.
 The node accepts only a counter above the last accepted one (persisted), so a
 recorded command cannot be replayed; commands also carry an expiry time.
-TELEMETRY, STATUS, EVENT, CMD, TIME and ACK are implemented; CONFIG is reserved.
+TELEMETRY, STATUS, EVENT, CMD, TIME and ACK are implemented; CONFIG is reserved
+(settings already have short keys and integer values, so one key fits one frame).
 There is no separate backfill message: telemetry and events always travel through
 the node's flash log and are acknowledged one by one (section 12.1), so catching
 up after an outage is the normal path, just with a longer queue.
@@ -514,7 +515,7 @@ For solar we can move to wake-on-radio or "node polls after each uplink".
 garden/<node>/telemetry      garden/<node>/status       garden/<node>/event
 garden/<node>/telemetry/backfill   garden/<node>/event/backfill   (data older than 10 min: history, not current state)
 garden/<node>/cmd            garden/<node>/cmd/result    garden/<node>/config/…
-garden/gateway/status        garden/brain/recommendation
+garden/gateway/status        garden/brain/forecast       garden/brain/recommendation
 homeassistant/…/config       (auto-discovery, published by the gateway)
 ```
 
@@ -678,8 +679,8 @@ for it can come later since tier A already covers outages.
   | Moisture, soil/air temperature, humidity | telemetry | logged |
   | Water applied per zone (litres, when, why) | events | logged |
   | Commands and who sent them | `cmd`, `cmd/result` in the archive | logged |
-  | Weather forecast as it was at decision time, and actual weather | Open-Meteo via `garden-brain` | **todo**: publish to `garden/brain/forecast` so it is archived |
-  | Recommendations and whether they were applied | `garden/brain/recommendation` | archived once the brain runs |
+  | Weather forecast as it was at decision time, and actual weather | Open-Meteo via `garden-brain`, `garden/brain/forecast` every 3 h (yesterday as observed, today, tomorrow, next 24 h) | archived once the brain runs with coordinates set |
+  | Recommendations and whether they were applied | `garden/brain/recommendation` (with `auto_applied`) | archived once the brain runs |
   | What grows where, planting dates, growth stage | `garden.yaml` (history through git), later the planting journal | partly |
   | Sensor calibration and zone flow constants | node settings | todo: report them once per boot |
   | Photos | camera (Phase 6) | later |
