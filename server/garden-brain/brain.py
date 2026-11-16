@@ -6,7 +6,8 @@ v0 does five things:
   * appends every garden/# message, untouched, to daily JSON-lines files
     (ARCHIVE_DIR): the permanent raw record, independent of any database;
   * serves the garden map (beds, zones, plantings, live data) on :8080;
-  * fetches the Open-Meteo forecast and publishes a rain-skip recommendation;
+  * fetches the Open-Meteo forecast, publishes it (garden/brain/forecast) together
+    with a rain-skip recommendation, so both end up in the archive;
   * (optional, rules.auto_apply) sends the rain-skip command itself.
 
 Run without a broker to look at the map:  python3 brain.py --demo
@@ -87,6 +88,9 @@ class Garden:
             if topic == "garden/gateway/status" and isinstance(data, dict):
                 self.gateway = data
                 return []
+            if topic == "garden/brain/forecast" and isinstance(data, dict) and data.get("t"):
+                fields = [f"{k}={float(data[k])}" for k in ("rain_24h_mm", "et0_today_mm") if data.get(k) is not None]
+                return [f"forecast {','.join(fields)} {int(data['t'])}"] if fields else []
             if not topic.startswith(base) or not isinstance(data, dict):
                 return []
             kind = topic[len(base):]
@@ -186,32 +190,64 @@ class Garden:
 
     # --------------------------------------------------------------- forecast
     def update_forecast(self, fetch=None):
-        """Fetches the forecast; returns a recommendation dict or None."""
+        """Fetches the weather. Returns (forecast, recommendation), both ready to
+        publish, or None when the site has no coordinates.
+
+        The forecast message is what the decision was based on, kept so that
+        later analysis can compare it with what really happened: yesterday as
+        observed, today and tomorrow as forecast, and the next 24 hours."""
         site = self.cfg.get("site", {})
         lat, lon = site.get("latitude"), site.get("longitude")
         if lat is None or lon is None:
             return None
-        url = ("https://api.open-meteo.com/v1/forecast"
-               f"?latitude={lat}&longitude={lon}&hourly=precipitation&daily=et0_fao_evapotranspiration"
-               "&forecast_days=2&timezone=auto")
-        raw = (fetch or _http_get)(url)
-        data = json.loads(raw)
-        hours = data["hourly"]
-        now = time.strftime("%Y-%m-%dT%H:00", time.localtime())
-        start = next((i for i, t in enumerate(hours["time"]) if t >= now), 0)
-        rain = round(sum(p or 0 for p in hours["precipitation"][start:start + 24]), 1)
-        et0 = (data.get("daily", {}).get("et0_fao_evapotranspiration") or [None])[0]
-        limit = float(self.cfg.get("rules", {}).get("rain_skip_mm", 5.0))
+        url = os.environ.get("FORECAST_URL") or (
+            "https://api.open-meteo.com/v1/forecast"
+            f"?latitude={lat}&longitude={lon}"
+            "&hourly=precipitation,temperature_2m,relative_humidity_2m"
+            "&daily=precipitation_sum,et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max"
+            "&past_days=1&forecast_days=2&timezone=auto&timeformat=unixtime")
+        data = json.loads((fetch or _http_get)(url))
+        now = int(time.time())
+        hours, daily = data["hourly"], data.get("daily", {})
+        offset = int(data.get("utc_offset_seconds") or 0)
+        # index of the hour we are in (0 if the data does not cover the present)
+        start = max((i for i, t in enumerate(hours["time"]) if t <= now), default=0)
+
+        def window(key):
+            return (hours.get(key) or [])[start:start + 24]
+
+        rain = round(sum(p or 0 for p in window("precipitation")), 1)
+        days = []
+        for i, t in enumerate(daily.get("time") or []):
+            def at(key):
+                v = daily.get(key) or []
+                return v[i] if i < len(v) else None
+            days.append({"date": time.strftime("%Y-%m-%d", time.gmtime(t + offset)), "rain_mm": at("precipitation_sum"),
+                         "et0_mm": at("et0_fao_evapotranspiration"), "t_min": at("temperature_2m_min"),
+                         "t_max": at("temperature_2m_max")})
+        today = time.strftime("%Y-%m-%d", time.gmtime(now + offset))
+        et0 = next((d["et0_mm"] for d in days if d["date"] == today), None)
+        forecast = {
+            "t": now, "source": "open-meteo", "rain_24h_mm": rain, "et0_today_mm": et0,
+            "days": days,  # with past_days=1: yesterday, today, tomorrow (site-local dates)
+            "hourly": {"t0": hours["time"][start] if hours["time"] else None, "rain_mm": window("precipitation"),
+                       "temp_c": window("temperature_2m"), "rh": window("relative_humidity_2m")},
+        }
+        rules = self.cfg.get("rules", {})
+        limit = float(rules.get("rain_skip_mm", 5.0))
+        skip = rain >= limit
         rec = {
-            "t": int(time.time()),
-            "action": "rain_skip" if rain >= limit else "none",
-            "hours": 24 if rain >= limit else 0,
+            "t": now,
+            "action": "rain_skip" if skip else "none",
+            "hours": 24 if skip else 0,
+            "rain_24h_mm": rain, "threshold_mm": limit,
+            "auto_applied": bool(skip and rules.get("auto_apply")),
             "reason": f"{rain} mm of rain forecast in the next 24 h (threshold {limit} mm)",
         }
         with self.lock:
-            self.forecast = {"rain_24h_mm": rain, "et0_today_mm": et0, "fetched": int(time.time())}
+            self.forecast = {"rain_24h_mm": rain, "et0_today_mm": et0, "fetched": now}
             self.recommendation = rec
-        return rec
+        return forecast, rec
 
 
 def _http_get(url, timeout=20):
@@ -307,10 +343,14 @@ def main():
 
     while True:
         try:
-            rec = garden.update_forecast()
-            if rec:
-                client.publish("garden/brain/recommendation", json.dumps(rec), retain=True)
-                if rec["action"] == "rain_skip" and garden.cfg.get("rules", {}).get("auto_apply"):
+            result = garden.update_forecast()
+            if result:
+                # Published (and so archived, see on_message) every time, also when
+                # the advice is "none": the model needs the days nothing happened too.
+                forecast, rec = result
+                client.publish("garden/brain/forecast", json.dumps(forecast), qos=1, retain=True)
+                client.publish("garden/brain/recommendation", json.dumps(rec), qos=1, retain=True)
+                if rec["auto_applied"]:
                     client.publish(f"{base}/cmd", json.dumps({"cmd": "rain_skip", "hours": rec["hours"], "id": "brain"}), qos=1)
         except Exception as e:  # network trouble must never stop logging
             print("forecast failed:", e, flush=True)

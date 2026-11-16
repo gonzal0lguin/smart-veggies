@@ -118,7 +118,9 @@ filesystem and takes a few seconds longer. Works with `node-sim` too.
 - The LCD/knob UI, service WiFi, HOA switch inputs and INA219 are not written yet.
 - Data log: while catching up after an outage, telemetry on the dashboards lags
   until the queue is empty (status stays live). No SD card support yet.
-- The weather forecast used for decisions is not archived yet.
+- The weather forecast and each recommendation are archived
+  (`garden/brain/forecast`, `.../recommendation`), checked only with a canned
+  forecast in the smoke test: the real Open-Meteo request has not been run.
 - Soil probes are identified by bus order, not by address.
 - Valves are driven from GPIOs; the I2C-expander backend comes with the IO board.
 - Whether the YF-S201 can measure drip flow is still open (Phase 1, test 4). If

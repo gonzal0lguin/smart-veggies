@@ -35,7 +35,12 @@ Then:
 Describes beds, zones, which moisture sensor sits where and what is planted.
 Edit it when you plant or move something, then `docker compose restart garden-brain`.
 Setting `site.latitude/longitude` enables the forecast; the coordinates are sent
-only to Open-Meteo.
+only to Open-Meteo. Every three hours `garden-brain` then publishes (retained)
+`garden/brain/forecast` (rain expected in the next 24 h, ET0, yesterday / today /
+tomorrow and the next 24 hourly values) and `garden/brain/recommendation`
+(`action`, the numbers behind it, and `auto_applied`). Both are archived, so
+later analysis sees the forecast as it was when the decision was taken.
+`FORECAST_URL` replaces the Open-Meteo address (the smoke test points it at a file).
 
 ## Without hardware
 
@@ -65,7 +70,8 @@ Design: [../docs/PLAN.md](../docs/PLAN.md) section 12.
 
   ```bash
   python3 tools/export_dataset.py data/archive out/ [--from 2026-11-01] [--to 2026-12-01]
-  # -> out/telemetry.csv, out/events.csv (sorted by the node's time, de-duplicated)
+  # -> out/telemetry.csv, out/events.csv (sorted by the node's time, de-duplicated),
+  #    out/weather.csv (one row per forecast fetch), out/recommendations.csv
   ```
 
 Data the node stored during an outage arrives later on

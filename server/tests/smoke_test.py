@@ -70,8 +70,24 @@ def main():
     client.loop_start()
 
     archive_dir = tempfile.mkdtemp(prefix="garden-archive-")
-    env = dict(os.environ, MQTT_HOST=HOST, MQTT_PORT=str(PORT), PORT=str(HTTP_PORT),
-               GARDEN_FILE=str(SERVER / "garden.yaml"), INFLUX_URL="", ARCHIVE_DIR=archive_dir)
+    # Weather: a canned Open-Meteo answer read from a file, so the test needs no
+    # internet. 7 mm of rain in the coming hours is above the 5 mm threshold.
+    work = Path(tempfile.mkdtemp(prefix="garden-smoke-"))
+    hour0 = int(time.time()) // 3600 * 3600 - 24 * 3600
+    day0 = int(time.time()) // 86400 * 86400 - 86400
+    (work / "forecast.json").write_text(json.dumps({
+        "utc_offset_seconds": 0,
+        "hourly": {"time": [hour0 + 3600 * i for i in range(72)],
+                   "precipitation": [0.0] * 26 + [3.5, 3.5] + [0.0] * 44,
+                   "temperature_2m": [15.0] * 72, "relative_humidity_2m": [60] * 72},
+        "daily": {"time": [day0, day0 + 86400, day0 + 2 * 86400], "precipitation_sum": [1.2, 7.0, 0.0],
+                  "et0_fao_evapotranspiration": [3.1, 2.2, 4.0], "temperature_2m_min": [8.0, 9.0, 10.0],
+                  "temperature_2m_max": [20.0, 17.0, 24.0]}}))
+    garden_file = work / "garden.yaml"
+    garden_file.write_text((SERVER / "garden.yaml").read_text().replace("latitude: null", "latitude: 0.0", 1)
+                           .replace("longitude: null", "longitude: 0.0", 1))
+    env = dict(os.environ, MQTT_HOST=HOST, MQTT_PORT=str(PORT), PORT=str(HTTP_PORT), GARDEN_FILE=str(garden_file),
+               INFLUX_URL="", ARCHIVE_DIR=archive_dir, FORECAST_URL=(work / "forecast.json").as_uri())
     procs = [
         subprocess.Popen([sys.executable, str(SERVER / "tools/fake_node.py"), "--host", HOST, "--port", str(PORT), "--fast"]),
         subprocess.Popen([sys.executable, str(SERVER / "garden-brain/brain.py")], env=env),
@@ -82,6 +98,14 @@ def main():
               len(t.get("soil", [])) == 12 and len(t.get("today_l", [])) == 6 and "air_temp" in t)
         s = wait_for("status published", lambda tp, d: tp == f"{BASE}/status")
         check("status has 6 zone states and faults", len(s.get("zone_state", [])) == 6 and len(s.get("zone_fault", [])) == 6)
+
+        fc = wait_for("forecast published", lambda tp, d: tp == "garden/brain/forecast")
+        check("forecast: rain in the next 24 h, ET0 today, three days, 24 hourly values",
+              fc.get("rain_24h_mm") == 7.0 and fc.get("et0_today_mm") == 2.2 and len(fc.get("days", [])) == 3
+              and fc["days"][0].get("rain_mm") == 1.2 and len(fc.get("hourly", {}).get("rain_mm", [])) == 24)
+        rec = wait_for("recommendation published", lambda tp, d: tp == "garden/brain/recommendation")
+        check("recommendation: skip for rain, not applied on its own (auto_apply is off)",
+              rec.get("action") == "rain_skip" and rec.get("hours") == 24 and rec.get("auto_applied") is False)
 
         client.publish(f"{BASE}/cmd", json.dumps({"cmd": "water", "zone": 2, "litres": 0.05, "id": "smoke-1"}), qos=1)
         r = wait_for("command acknowledged", lambda tp, d: tp == f"{BASE}/cmd/result" and d.get("id") == "smoke-1")
@@ -124,11 +148,19 @@ def main():
         check("dataset export: telemetry sorted by time with the backfilled row first",
               len(tele) >= 3 and tele[0].startswith("t,") and tele[1].split(",")[0] == str(old_t))
         check("dataset export: events table has the finished run", "run_finished" in events)
+        check("raw archive has the forecast and the recommendation",
+              {"garden/brain/forecast", "garden/brain/recommendation"} <= topics)
+        weather = (out / "weather.csv").read_text().splitlines()
+        recs = (out / "recommendations.csv").read_text()
+        check("dataset export: weather table has the forecast as it was",
+              len(weather) == 2 and weather[0].startswith("t,time,rain_24h_mm") and ",7.0,2.2," in weather[1])
+        check("dataset export: recommendations table has the rain skip", "rain_skip,24,7.0,5.0,False" in recs)
     finally:
         for p in procs:
             p.terminate()
         client.loop_stop()
         shutil.rmtree(archive_dir, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
     print("smoke test passed")
 
 

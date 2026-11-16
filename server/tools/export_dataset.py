@@ -7,6 +7,10 @@ Writes (standard library only; load the results with pandas, R, a spreadsheet...
     telemetry.csv   one row per sample: t (UTC epoch), time (ISO), soil_1..N (%),
                     soil_temp_1..N (C), air_temp, air_rh, supply_v, today_l_1..N
     events.csv      one row per event: watering runs with litres/seconds, faults, boots
+    weather.csv     one row per forecast fetch (every 3 h): rain expected in the next
+                    24 h, ET0, and rain/ET0/min/max temperature for yesterday (as
+                    observed), today and tomorrow (as forecast at that moment)
+    recommendations.csv   what garden-brain advised each time and whether it acted
 
 Rows are sorted by the node's own timestamp and de-duplicated, so data that
 arrived late (backfill after an outage) sits where it belongs.
@@ -17,6 +21,8 @@ import sys
 import time
 from pathlib import Path
 
+REC_FIELDS = ["action", "hours", "rain_24h_mm", "threshold_mm", "auto_applied", "reason"]
+DAY_FIELDS = ["date", "rain_mm", "et0_mm", "t_min", "t_max"]
 EVENT_FIELDS = ["id", "event", "zone", "flow_sensor", "target_l", "limit_s", "litres", "seconds", "detail", "reset_reason"]
 
 
@@ -39,7 +45,7 @@ def read_archive(directory, first=None, last=None):
 
 
 def export(archive_dir, out_dir, first=None, last=None):
-    telemetry, events = {}, {}
+    telemetry, events, weather, recs = {}, {}, {}, {}
     for topic, d, rx in read_archive(archive_dir, first, last):
         parts = topic.split("/")
         if parts[-1] == "backfill":
@@ -52,6 +58,10 @@ def export(archive_dir, out_dir, first=None, last=None):
             telemetry[(node, t)] = d
         elif kind == "event":
             events[(node, t, d.get("id"), d.get("event"))] = d
+        elif (node, kind) == ("brain", "forecast"):
+            weather[t] = d  # keyed by fetch time: the retained copy seen again after a reconnect collapses
+        elif (node, kind) == ("brain", "recommendation"):
+            recs[t] = d
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -76,7 +86,25 @@ def export(archive_dir, out_dir, first=None, last=None):
         w.writerow(["t", "time", "node"] + EVENT_FIELDS)
         for (node, t, _, _), d in sorted(events.items(), key=lambda kv: (kv[0][1], kv[0][0], str(kv[0][2]))):
             w.writerow([t, iso(t), node] + ["" if d.get(k) is None else d.get(k) for k in EVENT_FIELDS])
-    return len(telemetry), len(events)
+
+    def blank(v):
+        return "" if v is None else v
+
+    with open(out / "weather.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        names = ("yesterday", "today", "tomorrow")
+        w.writerow(["t", "time", "rain_24h_mm", "et0_today_mm"] + [f"{n}_{k}" for n in names for k in DAY_FIELDS])
+        for t, d in sorted(weather.items()):
+            days = (d.get("days") or []) + [{}] * 3
+            w.writerow([t, iso(t), blank(d.get("rain_24h_mm")), blank(d.get("et0_today_mm"))]
+                       + [blank(day.get(k)) for day in days[:3] for k in DAY_FIELDS])
+
+    with open(out / "recommendations.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["t", "time"] + REC_FIELDS)
+        for t, d in sorted(recs.items()):
+            w.writerow([t, iso(t)] + [blank(d.get(k)) for k in REC_FIELDS])
+    return len(telemetry), len(events), len(weather)
 
 
 def main():
@@ -87,8 +115,8 @@ def main():
     def opt(name):
         return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
 
-    n_t, n_e = export(args[0], args[1], opt("--from"), opt("--to"))
-    print(f"{n_t} telemetry rows, {n_e} events -> {args[1]}")
+    n_t, n_e, n_w = export(args[0], args[1], opt("--from"), opt("--to"))
+    print(f"{n_t} telemetry rows, {n_e} events, {n_w} forecasts -> {args[1]}")
 
 
 if __name__ == "__main__":
