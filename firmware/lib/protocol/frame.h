@@ -29,10 +29,12 @@ enum MsgType : uint8_t {
     MSG_TELEMETRY = 0x10,
     MSG_STATUS = 0x11,
     MSG_EVENT = 0x12,  // acked + retried
+    MSG_CONFIG_VALUE = 0x14,  // a setting's value, sent after every MSG_CONFIG
     // gateway -> node, authenticated (counter + truncated HMAC), acked
     MSG_CMD = 0x20,
     MSG_TIME = 0x21,
-    // reserved: 0x13 BACKFILL, 0x22 CONFIG
+    MSG_CONFIG = 0x22,  // read or change one setting
+    // reserved: 0x13 BACKFILL
 };
 
 struct Frame {

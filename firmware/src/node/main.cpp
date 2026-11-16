@@ -478,6 +478,35 @@ static uint8_t execute(const proto::Cmd& c, uint8_t& detail) {
     return proto::ACK_INVALID;
 }
 
+// Settings over the link: read or change one key. The value the key has
+// afterwards is reported back either way, so the server sees what is in force.
+static uint8_t executeConfig(const proto::Config& c, uint8_t& detail, bool& known) {
+    int32_t v;
+    settings::Result r = settings::get(cfg, c.key, v);
+    known = r == settings::Result::Ok;
+    if (known && c.op == proto::CFG_SET && v != c.value) {
+        r = settings::set(cfg, c.key, c.value);
+        if (r == settings::Result::Ok) {
+            applySettings();
+            if (!saveSettings()) {  // in force until the next restart only: say so
+                detail = (uint8_t)settings::Result::NoRoom;
+                return proto::ACK_INVALID;
+            }
+        }
+    }
+    detail = (uint8_t)r;
+    return r == settings::Result::Ok ? proto::ACK_OK : proto::ACK_INVALID;
+}
+
+static void sendConfigValue(const char* key) {
+    proto::ConfigValue m;
+    if (settings::get(cfg, key, m.value) != settings::Result::Ok) return;
+    snprintf(m.key, sizeof(m.key), "%s", key);
+    proto::Frame f = lora.make(proto::ADDR_GATEWAY);
+    proto::encode(m, f);
+    lora.send(f);
+}
+
 static void onAuthenticated(proto::Frame& f) {
     const uint8_t seq = f.seq;
     if (!proto::verify(f, linkKey, linkKeyLen)) {
@@ -486,19 +515,30 @@ static void onAuthenticated(proto::Frame& f) {
     }
     proto::Cmd c;
     proto::TimeSync t;
+    proto::Config k;
     bool isCmd = proto::decode(f, c), isTime = !isCmd && proto::decode(f, t);
-    if (!isCmd && !isTime) return lora.sendAck(f, proto::ACK_INVALID, 0, cmdCounter);
-    uint32_t counter = isCmd ? c.counter : t.counter;
+    bool isConfig = !isCmd && !isTime && proto::decode(f, k);
+    if (!isCmd && !isTime && !isConfig) return lora.sendAck(f, proto::ACK_INVALID, 0, cmdCounter);
+    uint32_t counter = isCmd ? c.counter : isTime ? t.counter : k.counter;
 
-    if (counter == cmdCounter && seq == lastCmdSeq && lastCmdAck.type == f.type)  // retry: our ACK was lost
-        return lora.sendAck(f, lastCmdAck.result, lastCmdAck.detail, cmdCounter);
+    if (counter == cmdCounter && seq == lastCmdSeq && lastCmdAck.type == f.type) {  // retry: our ACK was lost
+        lora.sendAck(f, lastCmdAck.result, lastCmdAck.detail, cmdCounter);
+        if (isConfig) sendConfigValue(k.key);
+        return;
+    }
     if (counter <= cmdCounter) return lora.sendAck(f, proto::ACK_REPLAY, 0, cmdCounter);
 
     cmdCounter = counter;
     prefs.putUInt("counter", cmdCounter);
     uint8_t result = proto::ACK_OK, detail = 0;
+    bool keyKnown = false;
     if (isTime) {
         setClock(t.epoch, t.tzMinutes, "gateway");
+    } else if (isConfig) {
+        result = executeConfig(k, detail, keyKnown);
+        Serial.printf("remote %s %s", k.op == proto::CFG_SET ? "set" : "get", k.key);
+        if (k.op == proto::CFG_SET) Serial.printf(" = %d", (int)k.value);
+        Serial.printf(" -> %s\n", detail == (uint8_t)settings::Result::NoRoom && keyKnown ? "applied but NOT STORED" : settings::resultText((settings::Result)detail));
     } else if (c.expiry && wallClock.valid && wallClock.utc() > c.expiry) {
         result = proto::ACK_EXPIRED;
     } else {
@@ -510,6 +550,7 @@ static void onAuthenticated(proto::Frame& f) {
     lastCmdAck.result = result;
     lastCmdAck.detail = detail;
     lora.sendAck(f, result, detail, cmdCounter);
+    if (isConfig && keyKnown) sendConfigValue(k.key);
     statusDue = true;
 }
 
@@ -518,7 +559,7 @@ static void pollLink() {
     proto::Frame f;
     while (lora.poll(f)) {
         if (f.src != proto::ADDR_GATEWAY) continue;
-        if (f.type == proto::MSG_CMD || f.type == proto::MSG_TIME)
+        if (f.type == proto::MSG_CMD || f.type == proto::MSG_TIME || f.type == proto::MSG_CONFIG)
             onAuthenticated(f);
         else if (f.type == proto::MSG_PING) {
             f.dst = f.src;

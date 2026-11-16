@@ -50,6 +50,27 @@ constexpr uint8_t LEN_ACK = 1 + 1 + 1 + 1 + 4;
 static_assert(LEN_TELEMETRY <= MAX_PAYLOAD, "telemetry too long");
 static_assert(LEN_STATUS <= MAX_PAYLOAD, "status too long");
 static_assert(LEN_CMD + MAC_LEN <= MAX_PAYLOAD, "cmd too long");
+constexpr uint8_t LEN_CONFIG_HEAD = 4 + 1 + 4;   // then the key, 1..CONFIG_KEY_MAX characters
+constexpr uint8_t LEN_CONFIG_VALUE_HEAD = 4;
+static_assert(LEN_CONFIG_HEAD + CONFIG_KEY_MAX + MAC_LEN <= MAX_PAYLOAD, "config too long");
+
+void putKey(Writer& w, const char* key) {
+    for (uint8_t i = 0; i < CONFIG_KEY_MAX && key[i]; i++) w.u8((uint8_t)key[i]);
+}
+
+// The key is the rest of the payload: printable ASCII only, so it can go
+// straight into a topic name or a log line.
+bool getKey(Reader& r, const Frame& f, char* out) {
+    uint8_t n = (uint8_t)(f.len - r.pos);
+    if (n < 1 || n > CONFIG_KEY_MAX) return false;
+    for (uint8_t i = 0; i < n; i++) {
+        char c = (char)r.u8();
+        if (c <= ' ' || c > '~' || c == '/' || c == '#' || c == '+' || c == '"' || c == '\\') return false;
+        out[i] = c;
+    }
+    out[n] = 0;
+    return true;
+}
 
 bool is(const Frame& f, uint8_t type, uint8_t len) { return f.type == type && f.len == len; }
 
@@ -166,6 +187,36 @@ bool decode(const Frame& f, Cmd& m) {
     m.arg2 = r.u16();
     m.expiry = r.u32();
     return true;
+}
+
+void encode(const Config& m, Frame& f) {
+    Writer w(f, MSG_CONFIG);
+    w.u32(m.counter);
+    w.u8(m.op);
+    w.u32((uint32_t)m.value);
+    putKey(w, m.key);
+}
+
+bool decode(const Frame& f, Config& m) {
+    if (f.type != MSG_CONFIG || f.len <= LEN_CONFIG_HEAD || f.len > LEN_CONFIG_HEAD + CONFIG_KEY_MAX) return false;
+    Reader r(f);
+    m.counter = r.u32();
+    m.op = r.u8();
+    m.value = (int32_t)r.u32();
+    return m.op <= CFG_SET && getKey(r, f, m.key);
+}
+
+void encode(const ConfigValue& m, Frame& f) {
+    Writer w(f, MSG_CONFIG_VALUE);
+    w.u32((uint32_t)m.value);
+    putKey(w, m.key);
+}
+
+bool decode(const Frame& f, ConfigValue& m) {
+    if (f.type != MSG_CONFIG_VALUE || f.len <= LEN_CONFIG_VALUE_HEAD || f.len > LEN_CONFIG_VALUE_HEAD + CONFIG_KEY_MAX) return false;
+    Reader r(f);
+    m.value = (int32_t)r.u32();
+    return getKey(r, f, m.key);
 }
 
 void encode(const TimeSync& m, Frame& f) {

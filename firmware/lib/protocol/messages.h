@@ -93,6 +93,27 @@ struct TimeSync {
     int16_t tzMinutes = 0;  // local = UTC + tzMinutes
 };
 
+// One setting, addressed by its name ("telemetry_s", "z3.max_run_s"): names
+// stay valid across firmware versions, positions in the key table do not.
+constexpr uint8_t CONFIG_KEY_MAX = 31;
+enum ConfigOp : uint8_t { CFG_GET = 0, CFG_SET = 1 };
+
+// gateway -> node, authenticated. The ACK tells whether it was applied
+// (ACK_INVALID: Ack.detail = settings::Result); the value follows as ConfigValue.
+struct Config {
+    uint32_t counter = 0;
+    uint8_t op = CFG_GET;
+    int32_t value = 0;                 // CFG_SET only
+    char key[CONFIG_KEY_MAX + 1] = "";
+};
+
+// node -> gateway: the value a setting has now. Not acknowledged; a lost one
+// is asked for again with CFG_GET.
+struct ConfigValue {
+    int32_t value = 0;
+    char key[CONFIG_KEY_MAX + 1] = "";
+};
+
 enum AckResult : uint8_t {
     ACK_OK = 0,
     ACK_BAD_AUTH = 1,
@@ -118,12 +139,16 @@ void encode(const Event& m, Frame& f);
 void encode(const Cmd& m, Frame& f);
 void encode(const TimeSync& m, Frame& f);
 void encode(const Ack& m, Frame& f);
+void encode(const Config& m, Frame& f);       // a key longer than CONFIG_KEY_MAX is cut
+void encode(const ConfigValue& m, Frame& f);
 bool decode(const Frame& f, Telemetry& m);
 bool decode(const Frame& f, Status& m);
 bool decode(const Frame& f, Event& m);
 bool decode(const Frame& f, Cmd& m);
 bool decode(const Frame& f, TimeSync& m);
 bool decode(const Frame& f, Ack& m);
+bool decode(const Frame& f, Config& m);       // false for an empty or over-long key, or an unknown op
+bool decode(const Frame& f, ConfigValue& m);
 
 // Appends the MAC to the payload (call after encode() and after setting
 // dst/src/seq). False if there is no room.

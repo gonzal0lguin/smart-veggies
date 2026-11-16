@@ -28,7 +28,8 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Raw archive + dataset export on the server | done | `garden-brain` `Archive`, `server/tools/export_dataset.py` |
 | 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
 | 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
-| 3 | Settings from the server (CONFIG message) · calibration reported once per boot | **todo — next** | needs protocol + gateway + server changes |
+| 3 | Settings from the server (CONFIG message) | done, bench | `MSG_CONFIG` / `MSG_CONFIG_VALUE` in `lib/protocol`; on `garden/node1/cmd`: `{"cmd":"set","key":"z1.max_run_s","value":900}` or `{"cmd":"get","key":...}`; the node reports the value in force, published retained on `garden/node1/config/<key>`. Never run on hardware; not in the fake node or the smoke test; no phase2-testing step yet |
+| 3 | Calibration reported once per boot | **todo — next** | can use `MSG_CONFIG_VALUE` |
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
 | 3 | LCD + knob UI | done, bench | `lib/ui` (screens and menus, host-tested), `lib/display` (ST7920), `lib/rotary_encoder`; off by default (`UI_LCD`, needs the relays on the expander); the same menus work from the console with `ui`; phase2-testing steps 1 and 8. Not in the menu yet: editing programs, sensor calibration, link test |
@@ -43,13 +44,13 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** settings over the link (CONFIG) → programs on the service page and in the panel menu → KiCad.
+**Next for a software session, in order:** phase2-testing step + fake-node support for `set`/`get`, calibration reported at boot → programs on the service page and in the panel menu → KiCad.
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 127 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 129 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py
@@ -497,8 +498,8 @@ Gateway → node messages carry a rolling 32-bit counter and end with a 4-byte
 truncated HMAC-SHA-256 (shared key in `include/secrets.h`) over header + payload.
 The node accepts only a counter above the last accepted one (persisted), so a
 recorded command cannot be replayed; commands also carry an expiry time.
-TELEMETRY, STATUS, EVENT, CMD, TIME and ACK are implemented; CONFIG is reserved
-(settings already have short keys and integer values, so one key fits one frame).
+TELEMETRY, STATUS, EVENT, CMD, TIME, ACK and CONFIG are implemented (CONFIG
+reads or sets one setting by name per frame; the node answers with its value).
 There is no separate backfill message: telemetry and events always travel through
 the node's flash log and are acknowledged one by one (section 12.1), so catching
 up after an outage is the normal path, just with a longer queue.

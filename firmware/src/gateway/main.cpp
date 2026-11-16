@@ -10,7 +10,9 @@
 //       {"cmd":"water","zone":1,"litres":4,"max_s":900,"ttl_s":600,"id":"abc"}
 //       {"cmd":"run","zone":2,"seconds":300}   {"cmd":"stop"}   {"cmd":"clear","zone":1}
 //       {"cmd":"auto","on":true}               {"cmd":"rain_skip","hours":24}
+//       {"cmd":"set","key":"z1.max_run_s","value":900}      {"cmd":"get","key":"telemetry_s"}
 //   garden/node1/cmd/result                                 outcome of each command
+//   garden/node1/config/<key>                               (retained) value of a setting, as the node reported it
 //   garden/gateway/availability (online/offline) | garden/gateway/status
 // Zones are numbered from 1 in JSON.
 #include <Arduino.h>
@@ -56,6 +58,8 @@ struct PendingCmd {
     uint8_t seq = 0;
     bool resynced = false;
     proto::Cmd cmd;
+    bool isConfig = false;  // a settings request (cfg) instead of a command (cmd)
+    proto::Config cfg;
     char id[24] = "";
 };
 static PendingCmd pendingCmds[8];
@@ -96,6 +100,10 @@ static const char* faultName(uint8_t f) { return f & 2 ? "burst" : f & 1 ? "no_f
 static const char* rejectName(uint8_t r) {
     static const char* n[] = {"ok", "bad_zone", "disabled", "locked", "queue_full", "invalid", "daily_limit", "locked_out", "leak"};
     return r < 9 ? n[r] : "unknown";
+}
+static const char* settingName(uint8_t r) {  // settings::Result, why a setting was not changed
+    static const char* n[] = {"ok", "unknown_key", "out_of_range", "inconsistent", "syntax", "not_stored"};
+    return r < 6 ? n[r] : "unknown";
 }
 static const char* ackName(uint8_t r) {
     static const char* n[] = {"ok", "bad_auth", "replay", "expired", "rejected", "invalid"};
@@ -215,10 +223,11 @@ static void cmdResult(const char* id, bool ok, const char* result, const char* d
 }
 
 static bool queueCmd(PendingCmd& p) {
-    p.cmd.counter = ++counter;
+    p.cmd.counter = p.cfg.counter = ++counter;
     prefs.putUInt("counter", counter);
     proto::Frame f = lora.make(proto::ADDR_NODE_1);
-    proto::encode(p.cmd, f);
+    if (p.isConfig) proto::encode(p.cfg, f);
+    else proto::encode(p.cmd, f);
     proto::sign(f, linkKey, linkKeyLen);
     p.seq = f.seq;
     p.used = lora.sendReliable(f);
@@ -255,6 +264,25 @@ static void onMqtt(char* topic, uint8_t* payload, unsigned int len) {
     } else if (!strcmp(name, "rain_skip")) {
         c.cmd = proto::CMD_RAIN_SKIP;
         c.arg = d["hours"] | 0;
+    } else if (!strcmp(name, "set") || !strcmp(name, "get")) {
+        // One node setting by name: {"cmd":"set","key":"z1.max_run_s","value":900}, {"cmd":"get","key":"telemetry_s"}.
+        // The node answers with the value now in force, published on .../config/<key>.
+        bool isSet = name[0] == 's';
+        const char* key = d["key"] | "";
+        if (!key[0] || strlen(key) > proto::CONFIG_KEY_MAX) return cmdResult(id, false, "invalid", "key");
+        if (isSet && !d["value"].is<int32_t>()) return cmdResult(id, false, "invalid", "value");
+        for (auto& p : pendingCmds) {
+            if (p.used) continue;
+            p = PendingCmd();
+            p.isConfig = true;
+            p.cfg.op = isSet ? proto::CFG_SET : proto::CFG_GET;
+            p.cfg.value = d["value"] | 0;
+            strlcpy(p.cfg.key, key, sizeof(p.cfg.key));
+            strlcpy(p.id, id, sizeof(p.id));
+            if (!queueCmd(p)) cmdResult(id, false, "busy");
+            return;
+        }
+        return cmdResult(id, false, "busy");
     } else {
         return cmdResult(id, false, "invalid", "cmd");
     }
@@ -307,6 +335,8 @@ static void onLinkResult(const LoraLink::Result& r) {
             if (queueCmd(p)) return;
         }
         bool ok = r.ack.result == proto::ACK_OK;
+        if (p.isConfig)
+            return cmdResult(p.id, ok, ackName(r.ack.result), r.ack.result == proto::ACK_INVALID ? settingName(r.ack.detail) : nullptr);
         return cmdResult(p.id, ok, ackName(r.ack.result),
                          r.ack.result == proto::ACK_REJECTED ? rejectName(r.ack.detail) : nullptr);
     }
@@ -428,6 +458,13 @@ void loop() {
         if (proto::decode(f, t)) onTelemetry(f, t);
         else if (proto::decode(f, s)) onStatus(s);
         else if (proto::decode(f, e)) onEvent(f, e);
+        else if (proto::ConfigValue v; proto::decode(f, v)) {
+            // Retained, one topic per key: the broker always holds the last value the node reported.
+            char topic[sizeof(T_BASE) + 8 + proto::CONFIG_KEY_MAX + 1], value[16];
+            snprintf(topic, sizeof(topic), T_BASE "/config/%s", v.key);
+            snprintf(value, sizeof(value), "%ld", (long)v.value);
+            mqtt.publish(topic, value, true);
+        }
     }
     LoraLink::Result r;
     while (lora.popResult(r)) onLinkResult(r);

@@ -166,6 +166,68 @@ static void test_signed_cmd_roundtrip() {
     TEST_ASSERT_EQUAL_UINT32(1794000600u, c.expiry);
 }
 
+static void test_config_roundtrip_signed() {
+    Config c;
+    c.counter = 77;
+    c.op = CFG_SET;
+    c.value = -120;
+    strcpy(c.key, "z3.max_run_s");
+    Frame f;
+    f.dst = 1, f.src = 0, f.seq = 9;
+    encode(c, f);
+    TEST_ASSERT_EQUAL(MSG_CONFIG, f.type);
+    TEST_ASSERT_EQUAL(9 + 12, f.len);
+    TEST_ASSERT_TRUE(sign(f, KEY, 16));
+    Config d;
+    TEST_ASSERT_TRUE(verify(f, KEY, 16));
+    TEST_ASSERT_TRUE(decode(f, d));
+    TEST_ASSERT_EQUAL_UINT32(77, d.counter);
+    TEST_ASSERT_EQUAL(CFG_SET, d.op);
+    TEST_ASSERT_EQUAL_INT32(-120, d.value);
+    TEST_ASSERT_EQUAL_STRING("z3.max_run_s", d.key);
+    Cmd other;
+    TEST_ASSERT_FALSE(decode(f, other));
+
+    ConfigValue v, w;
+    v.value = 2147483647;
+    strcpy(v.key, "telemetry_s");
+    encode(v, f);
+    TEST_ASSERT_EQUAL(MSG_CONFIG_VALUE, f.type);
+    TEST_ASSERT_TRUE(decode(f, w));
+    TEST_ASSERT_EQUAL_INT32(2147483647, w.value);
+    TEST_ASSERT_EQUAL_STRING("telemetry_s", w.key);
+}
+
+static void test_config_longest_key_fits_with_mac_and_bad_keys_are_refused() {
+    Config c, d;
+    memset(c.key, 'k', CONFIG_KEY_MAX);
+    c.key[CONFIG_KEY_MAX] = 0;
+    Frame f;
+    encode(c, f);
+    TEST_ASSERT_TRUE(sign(f, KEY, 16));  // longest key still leaves room for the MAC
+    TEST_ASSERT_TRUE(verify(f, KEY, 16));
+    TEST_ASSERT_TRUE(decode(f, d));
+    TEST_ASSERT_EQUAL(CONFIG_KEY_MAX, strlen(d.key));
+
+    Config e;                            // empty key
+    encode(e, f);
+    TEST_ASSERT_FALSE(decode(f, d));
+    strcpy(e.key, "a/b");                // would break out of the MQTT topic
+    encode(e, f);
+    TEST_ASSERT_FALSE(decode(f, d));
+    strcpy(e.key, "a b");
+    encode(e, f);
+    TEST_ASSERT_FALSE(decode(f, d));
+    strcpy(e.key, "ok");
+    e.op = 2;                            // unknown operation
+    encode(e, f);
+    TEST_ASSERT_FALSE(decode(f, d));
+    ConfigValue v, w;
+    strcpy(v.key, "x#");
+    encode(v, f);
+    TEST_ASSERT_FALSE(decode(f, w));
+}
+
 static void test_tampering_is_rejected() {
     const Frame good = signedCmd();
     for (uint8_t i = 0; i < good.len; i++) {  // any payload or MAC bit
@@ -206,6 +268,8 @@ int main(int, char**) {
     RUN_TEST(test_telemetry_defaults_are_no_data);
     RUN_TEST(test_status_event_ack_time_roundtrip);
     RUN_TEST(test_signed_cmd_roundtrip);
+    RUN_TEST(test_config_roundtrip_signed);
+    RUN_TEST(test_config_longest_key_fits_with_mac_and_bad_keys_are_refused);
     RUN_TEST(test_tampering_is_rejected);
     RUN_TEST(test_sign_needs_room);
     return UNITY_END();

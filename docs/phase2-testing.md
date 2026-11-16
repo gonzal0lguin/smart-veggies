@@ -215,8 +215,9 @@ Works on `node-sim`, so it can be tried before any other hardware arrives.
   one). Without it the offset is the fixed one from the gateway's `secrets.h`.
   A program inside the skipped hour does not run that day; one inside the
   repeated hour runs twice.
-- Settings can only be changed on the serial console; changing them from the
-  server (the reserved CONFIG message) is not written yet.
+- Settings from the server (`{"cmd":"set","key":...,"value":...}` on
+  `garden/node1/cmd`) are written and compile, but have no test step here yet
+  and have never run between two boards.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
 - Service WiFi (Step 9) is compile-checked only; only its time-out logic is
