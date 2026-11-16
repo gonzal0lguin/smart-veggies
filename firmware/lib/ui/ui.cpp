@@ -7,8 +7,8 @@
 namespace ui {
 
 static const char* const MENU[] = {"Manual run", "Stop all", "Schedules", "Rain skip", "Clear faults",
-                                   "Zones",      "Programs", "Settings",  "Diagnostics", "Back"};
-enum MenuItem { M_RUN, M_STOP, M_AUTO, M_RAIN, M_CLEAR, M_ZONES, M_PROGRAMS, M_SETTINGS, M_DIAG, M_BACK, M_COUNT };
+                                   "Zones",      "Programs", "Settings",  "Diagnostics", "Service WiFi", "Back"};
+enum MenuItem { M_RUN, M_STOP, M_AUTO, M_RAIN, M_CLEAR, M_ZONES, M_PROGRAMS, M_SETTINGS, M_DIAG, M_WIFI, M_BACK, M_COUNT };
 enum RunField { F_ZONE, F_BY, F_AMOUNT, F_START, F_BACK, F_COUNT };
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -209,8 +209,19 @@ void Ui::click() {
                 case M_PROGRAMS: go(Screen::Programs); break;
                 case M_SETTINGS: go(Screen::Settings); break;
                 case M_DIAG: go(Screen::Diagnostics); break;
+                case M_WIFI:
+                    if (!host_.serviceWifi() && !host_.setServiceWifi(true)) toast("WiFi did not start");
+                    else go(Screen::Wifi);
+                    break;
                 default: back(); break;
             }
+            break;
+        case Screen::Wifi:
+            if (host_.serviceWifi()) {
+                host_.setServiceWifi(false);
+                toast("WiFi off");
+            }
+            back();
             break;
         case Screen::ManualRun:
             if (cursor_ == F_START) start();
@@ -383,6 +394,22 @@ void Ui::renderInfo(Info page, const char* title) {
     }
 }
 
+void Ui::renderWifi() {
+    if (!host_.serviceWifi()) {
+        put(0, "Service WiFi  off");
+        put(2, "switched itself off");
+        put(5, "click = back");
+        return;
+    }
+    char ssid[COLS + 1] = "", pass[COLS + 1] = "";
+    host_.serviceWifiInfo(ssid, sizeof(ssid), pass, sizeof(pass));
+    put(0, "Service WiFi  ON");
+    put(1, "net  %s", ssid);
+    put(2, "pass %s", pass);
+    put(3, "http://192.168.4.1");
+    put(5, "click = switch off");
+}
+
 void Ui::renderSettingEdit() {
     char name[32];
     int32_t lo, hi;
@@ -411,6 +438,7 @@ const Frame& Ui::render() {
         case Screen::Zones: renderZone(); break;
         case Screen::Programs: renderInfo(Info::Programs, "Programs"); break;
         case Screen::Diagnostics: renderInfo(Info::Diagnostics, "Diagnostics"); break;
+        case Screen::Wifi: renderWifi(); break;
         case Screen::Settings: list("Settings", (int)settings::keyCount(), cursor_); break;
         case Screen::SettingEdit: renderSettingEdit(); break;
     }

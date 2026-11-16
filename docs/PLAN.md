@@ -28,11 +28,11 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Raw archive + dataset export on the server | done | `garden-brain` `Archive`, `server/tools/export_dataset.py` |
 | 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
 | 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
-| 3 | Settings from the server (CONFIG message) · calibration reported once per boot | todo | needs protocol + gateway + server changes |
+| 3 | Settings from the server (CONFIG message) · calibration reported once per boot | **todo — next** | needs protocol + gateway + server changes |
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
 | 3 | LCD + knob UI | done, bench | `lib/ui` (screens and menus, host-tested), `lib/display` (ST7920), `lib/rotary_encoder`; off by default (`UI_LCD`, needs the relays on the expander); the same menus work from the console with `ui`; phase2-testing steps 1 and 8. Not in the menu yet: editing programs, sensor calibration, link test |
-| 3 | Service WiFi + OTA | **todo — next** | section 4.5 |
+| 3 | Service WiFi + OTA | done, bench | `lib/service_wifi`: own access point for a few minutes (panel menu or console `wifi on`), page at `http://192.168.4.1` with status, stop, log download, settings, firmware upload; phase2-testing step 9 (works on `node-sim`). Not on the page yet: editing programs |
 | 3 | Forecast and recommendations published to MQTT so they are archived | done (smoke-tested with a canned forecast; live Open-Meteo request never run) | `garden/brain/forecast`; `weather.csv`, `recommendations.csv` from the export |
 | 4 | Core + IO-1 schematics and layout (KiCad), enclosure | todo | after the Phase 1 results; includes the microSD socket (12.2) |
 | 4 | SD card archive on the node | todo | section 12.2 |
@@ -43,13 +43,13 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** service WiFi/OTA → settings over the link (CONFIG) → KiCad.
+**Next for a software session, in order:** settings over the link (CONFIG) → programs on the service page and in the panel menu → KiCad.
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 121 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 127 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py
@@ -307,6 +307,10 @@ pressure: emitters clog and fittings pop.
 - **Service WiFi**: from the menu the node raises its own AP for a few minutes; phone
   connects on-site for the full web UI, logs and firmware upload. This is how OTA
   works without WiFi coverage (OTA over LoRa at ~2.4 kbps is not realistic).
+  Written (`lib/service_wifi`): WPA2 password from `secrets.h`, off by itself 10
+  minutes after the last use, valves closed before an upload, the image is
+  verified before it becomes the one to boot, and the irrigation core keeps
+  running during long downloads. The node firmware uses 72 % of an update slot.
 
 ### 4.6 Power, sized for solar from day one
 
@@ -463,7 +467,7 @@ firmware/
 │   ├── commands/         validates + executes remote intents
 │   ├── settings/         key table with ranges and defaults, JSON for NVS (pure logic, host-tested)
 │   ├── display/, ui/     screens + menus, rotary_encoder reused
-│   ├── service_wifi/     on-demand AP, web UI, OTA
+│   ├── service_wifi/     on-demand AP, web page (status, log, settings), firmware upload
 │   ├── console/, app_log/   serial console and ring-buffer logger (as in the blinds firmware)
 │   └── gateway_bridge/   LoRa⇄MQTT mapping, HA MQTT discovery, NTP, WiFi portal, OTA
 └── scripts/, tools/      test.sh, select_test.py, link range logger, sensor calibration helper

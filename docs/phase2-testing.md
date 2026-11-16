@@ -169,6 +169,43 @@ and flash `node`.
 | Leave a menu open for a minute | returns to the home screen | |
 | Watering while the knob is used | flow counting and the link are not disturbed (litres still right) | |
 
+## Step 9 — service WiFi and firmware upload (one board, a phone or laptop)
+
+Works on `node-sim`, so it can be tried before any other hardware arrives.
+
+1. Console: `wifi on`. The network name (`veggies-node-01`) and password are
+   printed. With the display fitted: Menu → Service WiFi shows the same.
+2. Join that network with a phone, open `http://192.168.4.1`. Expected: the
+   status block refreshes every 5 s and matches the console `status`.
+3. `water 1 2`, then press **Stop all watering** on the page: the run ends.
+4. Settings: change `telemetry_s` in the text box, Save. Expected "settings
+   saved"; `set telemetry_s` on the console shows the new value and it survives
+   a reset. A value outside its range is reported as skipped; broken JSON is
+   refused and nothing changes.
+5. Data log: download "last day". Expected a CSV with the same lines as
+   `log dump`. Start `water 1 5` and download "everything" meanwhile: the run
+   must still end at its target (the irrigation core keeps running during
+   transfers).
+6. Firmware: build (`pio run -e node-sim`), upload
+   `.pio/build/node-sim/firmware.bin` from the page during a watering run.
+   Expected: valves close, progress to 100 %, the node restarts into the new
+   build (boot event), settings, programs and the log are still there.
+7. Upload a file that is not firmware (any other file): expected "update
+   FAILED", the node keeps running the old firmware without a restart.
+8. Leave everything alone: the network disappears 10 minutes after the last
+   use (`SERVICE_WIFI_MINUTES`); an open status page does not keep it up.
+9. With the radio fitted: telemetry and commands keep working while the
+   WiFi is on. Note the supply current with WiFi on (INA219, `status`).
+
+| Check | Result |
+|---|---|
+| Page loads, status matches | |
+| Settings change stored, bad input refused | |
+| Log download complete, run not disturbed | |
+| Firmware upload + restart, data kept | |
+| Bad file refused | |
+| Switches itself off | |
+
 ## Known limitations (deliberate, to do next)
 
 - **Clock**: DS3231 support is written but untested (see Step 4). Without the
@@ -182,7 +219,13 @@ and flash `node`.
   server (the reserved CONFIG message) is not written yet.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
-- Service WiFi is not written yet. The panel menu cannot yet edit programs,
+- Service WiFi (Step 9) is compile-checked only; only its time-out logic is
+  tested on the PC. It is protected by the network password alone
+  (`SERVICE_WIFI_PASS` in `secrets.h`; the built-in default is public) and only
+  while it is switched on. The web page cannot edit programs yet. A firmware
+  that starts but misbehaves is not rolled back automatically: keep the USB
+  cable as the way back.
+- The panel menu cannot yet edit programs,
   calibrate sensors or run a link test (console only). The display driver is
   compile-checked only; what the screens show is tested on the PC.
 - Valve current: a step that is too low is only reported (the no-flow fault

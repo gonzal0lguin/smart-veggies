@@ -71,9 +71,14 @@ struct Host {
     virtual bool settingsChanged() = 0;  // apply and store; false = could not be stored
     virtual uint8_t infoLines(Info page) = 0;
     virtual void infoLine(Info page, uint8_t i, char* out, size_t cap) = 0;
+    // Service WiFi (phone access for logs, settings and firmware upload).
+    virtual bool serviceWifi() = 0;
+    virtual bool setServiceWifi(bool on) = 0;  // false = could not be started
+    // Network name and password, shown while it is on.
+    virtual void serviceWifiInfo(char* ssid, size_t ssidCap, char* pass, size_t passCap) = 0;
 };
 
-enum class Screen : uint8_t { Home, Menu, ManualRun, RainSkip, Zones, Programs, Diagnostics, Settings, SettingEdit };
+enum class Screen : uint8_t { Home, Menu, ManualRun, RainSkip, Zones, Programs, Diagnostics, Settings, SettingEdit, Wifi };
 
 class Ui {
    public:
@@ -106,6 +111,7 @@ class Ui {
     void renderZone();
     void renderInfo(Info page, const char* title);
     void renderSettingEdit();
+    void renderWifi();
 
     Host& host_;
     Frame frame_ = {};

@@ -30,6 +30,7 @@
 #include "messages.h"
 #include "scheduler.h"
 #include "serial_cmd.h"
+#include "service_wifi.h"
 #include "settings.h"
 #include "soil_moisture.h"
 #include "timeconv.h"
@@ -568,65 +569,65 @@ static const char* stateName(irr::State s) {
     return n[(uint8_t)s];
 }
 
-static void printStatus() {
-    Serial.printf("\nuptime %us  clock %s (utc %u, tz %+d%s)  auto %s  radio %s  link tx %u rx %u retries %u failed %u\n",
+static void printStatus(Print& out = Serial) {
+    out.printf("\nuptime %us  clock %s (utc %u, tz %+d%s)  auto %s  radio %s  link tx %u rx %u retries %u failed %u\n",
                   uptimeS(), wallClock.valid ? "ok" : "NOT SET", wallClock.utc(), wallClock.offsetMin(),
                   !tzRule.dstMin ? "" : timeconv::dstActive(tzRule, wallClock.utc()) ? " summer time" : " standard time",
                   autoMode ? "on" : "off",
                   radioOk ? "ok" : "MISSING", lora.txCount, lora.rxCount, lora.retries, lora.failed);
     if (wallClock.valid) {
         timeconv::Civil c = timeconv::fromEpoch(wallClock.local());
-        Serial.printf("  local time %04u-%02u-%02u %02u:%02u:%02u  ", c.year, c.month, c.day, c.hour, c.minute, c.second);
+        out.printf("  local time %04u-%02u-%02u %02u:%02u:%02u  ", c.year, c.month, c.day, c.hour, c.minute, c.second);
     } else {
-        Serial.print("  local time unknown: schedules are waiting for a time sync  ");
+        out.print("  local time unknown: schedules are waiting for a time sync  ");
     }
     if (rainSkipActive()) {
-        if (rainSkip.untilUtc()) Serial.printf("rain skip for another %.1f h  ", ((int32_t)(rainSkip.untilUtc() - wallClock.utc())) / 3600.0f);
-        else Serial.print("rain skip active  ");
+        if (rainSkip.untilUtc()) out.printf("rain skip for another %.1f h  ", ((int32_t)(rainSkip.untilUtc() - wallClock.utc())) / 3600.0f);
+        else out.print("rain skip active  ");
     }
     float boxC;
-    if (rtcPresent && rtc.temperature(boxC)) Serial.printf("RTC ok, box %.1f C\n", boxC);
-    else Serial.println(rtcPresent ? "RTC read error" : "RTC not fitted");
+    if (rtcPresent && rtc.temperature(boxC)) out.printf("RTC ok, box %.1f C\n", boxC);
+    else out.println(rtcPresent ? "RTC read error" : "RTC not fitted");
     for (uint8_t z = 0; z < VALVE_COUNT; z++) {
         float m = zoneMoisture(z);
-        Serial.printf("  zone %u: %-8s valve %s  fault 0x%02X  today %.1f L  soil %s%.0f %%\n", z + 1, stateName(ctl.state(z)),
+        out.printf("  zone %u: %-8s valve %s  fault 0x%02X  today %.1f L  soil %s%.0f %%\n", z + 1, stateName(ctl.state(z)),
                       valves.isOpen(z) ? "OPEN" : "shut", ctl.fault(z), ctl.dailyMl(z) / 1000.0f, isnan(m) ? "n/a " : "",
                       isnan(m) ? 0.0f : m);
     }
 #ifdef VALVES_ON_EXPANDER
-    Serial.printf("  valve expander: %s, bus errors %u, restored %u\n", valves.driverOk() ? "ok" : "NOT ANSWERING",
+    out.printf("  valve expander: %s, bus errors %u, restored %u\n", valves.driverOk() ? "ok" : "NOT ANSWERING",
                   valveDriver.errors(), valveDriver.restored());
 #endif
 #ifdef HAVE_HOA
-    Serial.print("  valve switches:");
+    out.print("  valve switches:");
     for (uint8_t z = 0; z < VALVE_COUNT; z++)
-        Serial.printf(" %u=%s%s", z + 1, hoa::positionName(hoaSwitches.position(z)),
+        out.printf(" %u=%s%s", z + 1, hoa::positionName(hoaSwitches.position(z)),
                       hoaSwitches.faultMask() & (1u << z) ? "(CONTACT FAULT)" : "");
 #ifdef SIM
-    Serial.println("  (simulated)");
+    out.println("  (simulated)");
 #else
-    Serial.printf("  %s, bus errors %u, restored %u\n", hoaSwitches.readable() ? "ok" : "NOT READABLE: all treated as auto",
+    out.printf("  %s, bus errors %u, restored %u\n", hoaSwitches.readable() ? "ok" : "NOT READABLE: all treated as auto",
                   hoaInputs.errors(), hoaInputs.restored());
 #endif
 #endif
 #ifndef SIM
     if (!inaFitted)
-        Serial.println("  supply: INA219 not fitted (no supply voltage, no valve current check)");
+        out.println("  supply: INA219 not fitted (no supply voltage, no valve current check)");
     else if (!ina.present())
-        Serial.println("  supply: INA219 NOT ANSWERING");
+        out.println("  supply: INA219 NOT ANSWERING");
     else
-        Serial.printf("  supply: %.2f V  %d mA%s  (idle %d mA, last valve step %d mA)\n", supply.busMv / 1000.0f, (int)supply.currentMa,
+        out.printf("  supply: %.2f V  %d mA%s  (idle %d mA, last valve step %d mA)\n", supply.busMv / 1000.0f, (int)supply.currentMa,
                       supply.overflow ? " OVER RANGE" : "", (int)currentCheck.baselineMa(), (int)currentCheck.deltaMa());
 #endif
     if (logOk)
-        Serial.printf("  log: %u waiting to upload%s, %u stored (room for %u), lost %u, flash %u/%u KiB\n", datalog.backlog(),
+        out.printf("  log: %u waiting to upload%s, %u stored (room for %u), lost %u, flash %u/%u KiB\n", datalog.backlog(),
                       outboxStalled ? " (link down)" : "", datalog.head() - datalog.oldest(), datalog.capacity(), datalog.dropped,
                       (unsigned)(logStore.usedBytes() / 1024), (unsigned)(logStore.totalBytes() / 1024));
     else
-        Serial.println("  log: NOT AVAILABLE (data is only sent live)");
-    for (uint8_t s = 0; s < FLOW_COUNT; s++) Serial.printf("  flow %u: %.2f L total%s\n", s + 1, flowMl(s) / 1000.0f,
+        out.println("  log: NOT AVAILABLE (data is only sent live)");
+    for (uint8_t s = 0; s < FLOW_COUNT; s++) out.printf("  flow %u: %.2f L total%s\n", s + 1, flowMl(s) / 1000.0f,
                                                            ctl.leakMask() & (1u << s) ? "  LEAK ALARM" : "");
-    Serial.printf("  air %.1f C %.0f %%RH   soil temp %.1f / %.1f C   run %.2f L\n", airTemp, airRh, soilTemp[0], soilTemp[1],
+    out.printf("  air %.1f C %.0f %%RH   soil temp %.1f / %.1f C   run %.2f L\n", airTemp, airRh, soilTemp[0], soilTemp[1],
                   ctl.runMl() / 1000.0f);
 }
 
@@ -698,9 +699,9 @@ static void handleSet(const char* args) {
 }
 
 // Last n records as CSV, readable on site with nothing but a laptop.
-static void printLog(uint32_t n) {
+static void printLog(uint32_t n, Print& out = Serial) {
     uint32_t from = datalog.head() - datalog.oldest() > n ? datalog.head() - n : datalog.oldest();
-    Serial.println("seq,kind,utc,values...   (T: soil % x12, soil C x2, air C, air %RH, litres today x6;  E: id,code,zone,detail,a,b)");
+    out.println("seq,kind,utc,values...   (T: soil % x12, soil C x2, air C, air %RH, litres today x6;  E: id,code,zone,detail,a,b)");
     for (uint32_t seq = from; seq < datalog.head(); seq++) {
         dlog::Record rec;
         if (!datalog.read(seq, rec)) continue;
@@ -711,18 +712,76 @@ static void printLog(uint32_t n) {
         proto::Telemetry t;
         proto::Event e;
         if (proto::decode(f, t)) {
-            Serial.printf("%u,T,%u", seq, t.epoch);
-            for (uint8_t v : t.soilHalfPct) v == proto::NO_DATA_U8 ? Serial.print(",") : Serial.printf(",%.1f", v / 2.0f);
-            for (int16_t v : t.soilTempC100) v == proto::NO_DATA_I16 ? Serial.print(",") : Serial.printf(",%.2f", v / 100.0f);
-            t.airTempC100 == proto::NO_DATA_I16 ? Serial.print(",") : Serial.printf(",%.2f", t.airTempC100 / 100.0f);
-            t.airRhHalfPct == proto::NO_DATA_U8 ? Serial.print(",") : Serial.printf(",%.1f", t.airRhHalfPct / 2.0f);
-            for (uint16_t v : t.todayDl) Serial.printf(",%.1f", v / 10.0f);
-            Serial.println();
+            out.printf("%u,T,%u", seq, t.epoch);
+            for (uint8_t v : t.soilHalfPct) v == proto::NO_DATA_U8 ? out.print(",") : out.printf(",%.1f", v / 2.0f);
+            for (int16_t v : t.soilTempC100) v == proto::NO_DATA_I16 ? out.print(",") : out.printf(",%.2f", v / 100.0f);
+            t.airTempC100 == proto::NO_DATA_I16 ? out.print(",") : out.printf(",%.2f", t.airTempC100 / 100.0f);
+            t.airRhHalfPct == proto::NO_DATA_U8 ? out.print(",") : out.printf(",%.1f", t.airRhHalfPct / 2.0f);
+            for (uint16_t v : t.todayDl) out.printf(",%.1f", v / 10.0f);
+            out.println();
         } else if (proto::decode(f, e)) {
-            Serial.printf("%u,E,%u,%u,%u,%u,%u,%u,%u\n", seq, e.epoch, e.id, e.code, e.zone, e.detail, e.a, e.b);
+            out.printf("%u,E,%u,%u,%u,%u,%u,%u,%u\n", seq, e.epoch, e.id, e.code, e.zone, e.detail, e.a, e.b);
         }
-        esp_task_wdt_reset();
+        if (&out == &Serial) esp_task_wdt_reset();  // other outputs keep the node alive themselves
     }
+}
+
+// --------------------------------------------------------------- service WiFi
+// Phone access next to the box: status, log download, settings, firmware
+// upload (lib/service_wifi). Off until switched on from the panel or `wifi on`.
+static void controlTick(uint32_t now);
+static void saveCursor(bool force);
+
+struct ServiceHost : svc::Host {
+    void status(Print& out) override { printStatus(out); }
+    void settingsJson(Print& out) override {
+        if (settings::toJson(cfg, cfgJson, sizeof(cfgJson))) out.print(cfgJson);
+        else out.print("{}");
+    }
+    const char* importSettings(const char* json, char* note, size_t noteCap) override {
+        settings::Settings next = cfg;
+        settings::ImportReport rep;
+        settings::Result r = settings::fromJson(next, json, &rep);
+        if (r != settings::Result::Ok) return r == settings::Result::Inconsistent ? settings::check(next) ? settings::check(next) : "values clash with each other" : settings::resultText(r);
+        snprintf(note, noteCap, "%u applied, %u unknown keys skipped, %u out of range skipped", rep.applied, rep.unknown, rep.outOfRange);
+        settings::Settings before = cfg;
+        cfg = next;
+        applySettings();
+        if (saveSettings()) return nullptr;
+        cfg = before;
+        applySettings();
+        return "could not be stored";
+    }
+    void logCsv(Print& out, uint32_t lastN) override {
+        if (logOk) printLog(lastN, out);
+    }
+    uint32_t logRecords() override { return logOk ? datalog.head() - datalog.oldest() : 0; }
+    void stopWatering() override {
+        ctl.stopAll();
+        valves.closeAll();
+    }
+    // Long transfers keep the main loop waiting: the irrigation core and the
+    // valve time limits still have to run, so they are run from here.
+    void keepAlive() override {
+        esp_task_wdt_reset();
+        controlTick(millis());
+    }
+    const char* version() override { return FW_VERSION; }
+};
+static ServiceHost serviceHost;
+static char serviceSsid[24];
+static svc::ServiceWifi serviceWifi(serviceHost, serviceSsid, SERVICE_WIFI_PASS);
+
+static bool serviceWifiOn(uint16_t minutes) {
+    bool ok = serviceWifi.start(millis(), minutes);
+    if (ok) Serial.printf("service wifi ON for %u min after the last use: network \"%s\", password \"%s\", http://192.168.4.1\n", minutes, serviceSsid, SERVICE_WIFI_PASS);
+    else Serial.println("service wifi: access point did NOT start");
+    return ok;
+}
+
+static void serviceWifiOff() {
+    if (serviceWifi.active()) Serial.println("service wifi off");
+    serviceWifi.stop();
 }
 
 // ------------------------------------------------------------- on-site panel
@@ -794,7 +853,7 @@ struct PanelHost : ui::Host {
         return saveSettings();
     }
     uint8_t infoLines(ui::Info page) override {
-        if (page == ui::Info::Diagnostics) return 9;
+        if (page == ui::Info::Diagnostics) return 10;
         uint8_t n = 0;
         for (const sched::Program& p : schedule.programs) n += p.enabled ? 1 : 0;
         return n;
@@ -823,7 +882,21 @@ struct PanelHost : ui::Host {
                 else snprintf(out, cap, "supply not measured");
                 break;
             case 8: snprintf(out, cap, "i/o faults 0x%02X", ioFaults); break;
+            case 9:
+                if (::serviceWifi.active()) snprintf(out, cap, "wifi on, off in %us", (unsigned)::serviceWifi.secondsLeft(millis()));
+                else snprintf(out, cap, "service wifi off");
+                break;
         }
+    }
+    bool serviceWifi() override { return ::serviceWifi.active(); }
+    bool setServiceWifi(bool on) override {
+        if (on) return serviceWifiOn(SERVICE_WIFI_MINUTES);
+        serviceWifiOff();
+        return true;
+    }
+    void serviceWifiInfo(char* ssid, size_t ssidCap, char* pass, size_t passCap) override {
+        snprintf(ssid, ssidCap, "%s", serviceSsid);
+        snprintf(pass, passCap, "%s", SERVICE_WIFI_PASS);
     }
 };
 static PanelHost panelHost;
@@ -874,6 +947,7 @@ static void help() {
     Serial.println("  set <key> [value]                 show or change one, e.g. set z3.max_run_s 900");
     Serial.println("  set json | set reset              export as JSON, back to defaults");
     Serial.println("  ui [turn <n> | click | long]      show the panel screen / work the knob from here");
+    Serial.println("  wifi [on [minutes] | off]         service WiFi for a phone: status, log, settings, firmware upload");
 #ifdef SIM
     Serial.println("  sim <zone> <ml_per_min>           simulated flow of a zone (0 = dead zone)");
     Serial.println("  hoa <zone> auto|hand|off          simulated valve switch");
@@ -899,6 +973,13 @@ static void handleLine(const char* line) {
         else if (!strcmp(s1, "click")) panel.click();
         else if (!strcmp(s1, "long")) panel.longPress();
         printPanel();
+    } else if (!strcmp(cmd, "wifi")) {
+        if (!strcmp(s1, "on")) serviceWifiOn(atoi(s2) > 0 ? (uint16_t)constrain(atoi(s2), 1, 120) : SERVICE_WIFI_MINUTES);
+        else if (!strcmp(s1, "off")) serviceWifiOff();
+        else if (serviceWifi.active())
+            Serial.printf("  service wifi on: network \"%s\", password \"%s\", http://192.168.4.1, %u connected, off in %u s\n", serviceSsid,
+                          SERVICE_WIFI_PASS, serviceWifi.clients(), (unsigned)serviceWifi.secondsLeft(millis()));
+        else Serial.println("  service wifi off (wifi on [minutes] to start it)");
     } else if (!strcmp(cmd, "set")) {
         handleSet(strstr(line, "set") + 3);
     } else if (!strcmp(cmd, "status")) {
@@ -1094,6 +1175,30 @@ static void applyValves() {
 #endif
 }
 
+// Flow counting, irrigation core, safety checks and valve outputs. Runs every
+// pass of loop(), and from the service WiFi during long transfers.
+static void controlTick(uint32_t now) {
+#ifdef SIM
+    simTick();
+#else
+    for (auto& f : flow) f.update();
+#endif
+
+    irr::Inputs in;
+    in.nowMs = now;
+    for (uint8_t s = 0; s < FLOW_COUNT && s < irr::MAX_FLOW; s++) in.flowMl[s] = flowMl(s);
+#ifdef HAVE_HOA
+    pollSwitches(now);
+#endif
+    in.manualMask = hoaManual;
+    in.lockoutMask = hoaLockout;
+    ctl.tick(in);
+    applyValves();
+#ifndef SIM
+    pollSupply(now);
+#endif
+}
+
 void setup() {
 #ifndef SIM
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
@@ -1111,6 +1216,11 @@ void setup() {
 #ifdef LINK_KEY_IS_DEFAULT
     Serial.println("WARNING: default LINK_KEY in use. Create include/secrets.h before deploying.");
 #endif
+#ifdef SERVICE_WIFI_PASS_IS_DEFAULT
+    Serial.println("WARNING: default SERVICE_WIFI_PASS in use. Set your own in include/secrets.h before deploying.");
+#endif
+    snprintf(serviceSsid, sizeof(serviceSsid), "%s-%02u", SERVICE_WIFI_SSID, NODE_ADDRESS);
+    WiFi.mode(WIFI_OFF);
 #ifdef VALVES_ON_EXPANDER
     Serial.printf("valves: MCP23017 at 0x%02X %s\n", VALVE_MCP23017_ADDR,
                   valvesOk ? "found" : "NOT ANSWERING: no valve can open until it does");
@@ -1184,26 +1294,7 @@ void loop() {
     static uint32_t lastSensors = 0, lastTelemetry = 0, lastStatus = 0;
     uint32_t now = millis();
 
-#ifdef SIM
-    simTick();
-#else
-    for (auto& f : flow) f.update();
-#endif
-
-    // irrigation core
-    irr::Inputs in;
-    in.nowMs = now;
-    for (uint8_t s = 0; s < FLOW_COUNT && s < irr::MAX_FLOW; s++) in.flowMl[s] = flowMl(s);
-#ifdef HAVE_HOA
-    pollSwitches(now);
-#endif
-    in.manualMask = hoaManual;
-    in.lockoutMask = hoaLockout;
-    ctl.tick(in);
-    applyValves();
-#ifndef SIM
-    pollSupply(now);
-#endif
+    controlTick(now);
     irr::Event e;
     while (ctl.popEvent(e)) {
         Serial.printf("[%u] %s: zone/sensor %u detail %u  %.2f L  %u s\n", uptimeS(), eventName(e.code), e.zone + 1, e.detail,
@@ -1230,6 +1321,16 @@ void loop() {
         sendStatus();
     }
     pumpOutbox();
+
+    serviceWifi.poll(now);
+    if (serviceWifi.restartDue(millis())) {  // new firmware stored: valves shut, upload position saved, restart
+        ctl.stopAll();
+        valves.closeAll();
+        saveCursor(true);
+        Serial.println("firmware updated over service wifi, restarting");
+        Serial.flush();
+        ESP.restart();
+    }
 
     panel.tick(now);
 #ifdef PANEL_LCD

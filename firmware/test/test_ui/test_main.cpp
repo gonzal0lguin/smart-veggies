@@ -21,6 +21,7 @@ struct FakeHost : Host {
     irr::Reject answer = irr::Reject::Ok;
     bool storeOk = true;
     uint8_t progs = 0;
+    bool wifi = false, wifiStarts = true;
 
     void status(Status& out) override { out = st; }
     void zone(uint8_t z, ZoneView& out) override { out = zones[z]; }
@@ -35,6 +36,12 @@ struct FakeHost : Host {
     uint8_t infoLines(Info page) override { return page == Info::Programs ? progs : 9; }
     void infoLine(Info page, uint8_t i, char* out, size_t cap) override {
         snprintf(out, cap, "%s line %u", page == Info::Programs ? "prog" : "diag", i);
+    }
+    bool serviceWifi() override { return wifi; }
+    bool setServiceWifi(bool on) override { return wifi = on && wifiStarts, !on || wifiStarts; }
+    void serviceWifiInfo(char* ssid, size_t ssidCap, char* pass, size_t passCap) override {
+        snprintf(ssid, ssidCap, "veggies-node-01");
+        snprintf(pass, passCap, "secret-pass");
     }
 };
 
@@ -208,6 +215,32 @@ static void test_schedules_toggle_rain_skip_and_clear() {
     TEST_ASSERT_EQUAL(1, r.host.stops);
 }
 
+static void test_service_wifi_from_the_menu() {
+    Rig r;
+    r.menu(9);
+    TEST_ASSERT_TRUE(r.host.wifi);
+    TEST_ASSERT_EQUAL((int)Screen::Wifi, (int)r.ui.screen());
+    TEST_ASSERT_EQUAL_STRING("Service WiFi  ON", r.row(0));
+    TEST_ASSERT_EQUAL_STRING("net  veggies-node-01", r.row(1));
+    TEST_ASSERT_EQUAL_STRING("pass secret-pass", r.row(2));
+    r.ui.longPress();  // leaving the page leaves it on
+    TEST_ASSERT_EQUAL((int)Screen::Menu, (int)r.ui.screen());
+    TEST_ASSERT_TRUE(r.host.wifi);
+    r.ui.click();      // cursor is still on the item: shows the page again, no restart
+    TEST_ASSERT_EQUAL((int)Screen::Wifi, (int)r.ui.screen());
+    r.host.wifi = false;  // timed out meanwhile
+    TEST_ASSERT_EQUAL_STRING("Service WiFi  off", r.row(0));
+    r.host.wifi = true;
+    r.ui.click();      // click switches it off
+    TEST_ASSERT_FALSE(r.host.wifi);
+    TEST_ASSERT_EQUAL((int)Screen::Menu, (int)r.ui.screen());
+    r.ui.longPress();
+    r.host.wifiStarts = false;
+    r.menu(9);
+    TEST_ASSERT_EQUAL((int)Screen::Menu, (int)r.ui.screen());
+    TEST_ASSERT_TRUE(r.has("WiFi did not start"));
+}
+
 static void test_zone_and_info_pages() {
     Rig r;
     r.host.zones[1].fault = irr::FAULT_BURST;
@@ -310,6 +343,7 @@ int main(int, char**) {
     RUN_TEST(test_refused_run_says_why_and_stays);
     RUN_TEST(test_schedules_toggle_rain_skip_and_clear);
     RUN_TEST(test_zone_and_info_pages);
+    RUN_TEST(test_service_wifi_from_the_menu);
     RUN_TEST(test_setting_is_edited_checked_and_stored);
     RUN_TEST(test_inconsistent_setting_is_refused);
     RUN_TEST(test_idle_returns_home_and_backlight_times_out);

@@ -111,6 +111,18 @@
 #define LINK_KEY_IS_DEFAULT 1
 #endif
 
+// ---------------------------------------------------------------- Service WiFi
+// The node's own access point for a phone next to the box (status, log
+// download, settings, firmware upload at http://192.168.4.1). Started from the
+// panel menu or with `wifi on`; switches itself off this long after the last use.
+// The network is called <SERVICE_WIFI_SSID>-<node address>.
+#define SERVICE_WIFI_SSID "veggies-node"
+#define SERVICE_WIFI_MINUTES 10
+#ifndef SERVICE_WIFI_PASS            // 8 to 63 characters; set your own in include/secrets.h
+#define SERVICE_WIFI_PASS "garden-service"
+#define SERVICE_WIFI_PASS_IS_DEFAULT 1
+#endif
+
 // ------------------------------------------------------------------------ Misc
 #define PIN_LED 2          // on-board LED (strapping pin, output only after boot)
 
