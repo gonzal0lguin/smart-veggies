@@ -81,6 +81,10 @@ static const char* eventName(uint8_t c) {
         case 4: return "leak";
         case 5: return "leak_cleared";
         case proto::EV_BOOT: return "boot";
+        case proto::EV_HOA: return "hoa";
+        case proto::EV_HAND_ALARM: return "hand_alarm";
+        case proto::EV_VALVE_CURRENT: return "valve_current";
+        case proto::EV_IO: return "io";
     }
     return "unknown";
 }
@@ -136,6 +140,8 @@ static void onStatus(const proto::Status& s) {
     d["leak"] = (bool)(s.flags & proto::ST_LEAK);
     d["rain_skip"] = (bool)(s.flags & proto::ST_RAIN_SKIP);
     d["sim"] = (bool)(s.flags & proto::ST_SIM);
+    d["hand"] = (bool)(s.flags & proto::ST_HAND);
+    d["io_fault"] = (bool)(s.flags & proto::ST_IO_FAULT);
     if (s.activeZone == proto::NO_ZONE) d["active_zone"] = nullptr; else d["active_zone"] = s.activeZone + 1;
     JsonArray zs = d["zone_state"].to<JsonArray>(), zf = d["zone_fault"].to<JsonArray>(), zv = d["valve"].to<JsonArray>();
     for (uint8_t z = 0; z < proto::ZONES; z++) {
@@ -166,6 +172,24 @@ static void onEvent(const proto::Frame& f, const proto::Event& e) {
     } else if (e.code == proto::EV_BOOT) {
         d["reset_reason"] = e.detail;
         if (!e.epoch) nodeClockValid = false;  // it just rebooted with no clock: sync it now
+    } else if (e.code == proto::EV_HOA) {
+        static const char* pos[] = {"auto", "hand", "off"};
+        uint8_t p = e.detail & 0x7F;
+        d["zone"] = e.zone + 1;
+        d["position"] = p < 3 ? pos[p] : "unknown";
+        d["contact_fault"] = (bool)(e.detail & proto::HOA_CONTACT_FAULT);
+    } else if (e.code == proto::EV_HAND_ALARM) {
+        d["zone"] = e.zone + 1;
+        d["seconds"] = e.a;
+    } else if (e.code == proto::EV_VALVE_CURRENT) {
+        if (e.zone != proto::NO_ZONE) d["zone"] = e.zone + 1;
+        d["detail"] = e.detail == 1 ? "low" : "high";
+        d["step_ma"] = (int32_t)e.a;
+        d["valve_mask"] = e.b;
+    } else if (e.code == proto::EV_IO) {
+        static const char* dev[] = {"unknown", "valve_expander", "switch_inputs", "current_sensor"};
+        d["device"] = e.detail < 4 ? dev[e.detail] : dev[0];
+        d["ok"] = (bool)e.a;
     } else {
         d["zone"] = e.zone + 1;
         if (e.code == 1) {

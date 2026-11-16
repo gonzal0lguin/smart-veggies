@@ -53,6 +53,22 @@
 // #define VALVE_MCP23017_ADDR 0x20
 #define VALVE_MCP_PINS {0, 1, 2, 3, 4, 5}   // expander pin per valve: 0-7 = GPA0-7, 8-15 = GPB0-7
 
+// ------------------------------------------------- HAND-OFF-AUTO switch sensing
+// One switch per valve, read through an MCP23017 (lib/hoa/hoa.h explains the
+// wiring: sense pole common to GND, HAND throw and AUTO throw to two inputs).
+// 6 switches need 12 inputs, so they do not fit next to 6 relays on one chip:
+// by default a second expander. Uncomment the address to use it. The same
+// address as the valves works too if the pins below do not overlap.
+// #define HOA_MCP23017_ADDR 0x21
+// {hand pin, auto pin} per zone, expander pin numbers as above, 255 = not wired.
+#define HOA_PINS {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {8, 9}, {10, 11}}
+
+// ------------------------------------------------- Supply monitor (INA219)
+// On the supply input, before the valve rail. Looked for at boot; if it is
+// not there the node runs without supply voltage and valve current checks.
+#define INA219_ADDR 0x40
+#define INA219_SHUNT_MILLIOHM 100   // the usual module: 0.1 ohm, 3.2 A full scale
+
 // ------------------------------------------------------------------- Zones
 // Zone limits (max run time/volume, flow thresholds), which zone each moisture
 // channel sits in, reporting periods and the timezone rule are runtime

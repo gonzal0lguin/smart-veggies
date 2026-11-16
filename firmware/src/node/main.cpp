@@ -20,14 +20,19 @@
 #include "e32.h"
 #include "flow_meter.h"
 #include "fs_storage.h"
+#include "hoa.h"
+#include "ina219.h"
 #include "irrigation.h"
 #include "link.h"
+#include "mcp23017.h"
+#include "mcp_inputs.h"
 #include "messages.h"
 #include "scheduler.h"
 #include "serial_cmd.h"
 #include "settings.h"
 #include "soil_moisture.h"
 #include "timeconv.h"
+#include "valve_current.h"
 #include "valves.h"
 #include "wire_bus.h"
 
@@ -41,16 +46,39 @@ static const uint8_t adcPins[] = SOIL_FALLBACK_ADC_PINS;
 static const uint8_t linkKey[] = LINK_KEY;
 static const size_t linkKeyLen = sizeof(linkKey) - 1;
 
+#ifndef SIM
+static WireBus i2cBus;
+#endif
 #if defined(VALVE_MCP23017_ADDR) && !defined(SIM)
 #define VALVES_ON_EXPANDER 1
 static const uint8_t valveExpanderPins[] = VALVE_MCP_PINS;
-static WireBus i2cBus;
 static Mcp23017Valves valveDriver(i2cBus, VALVE_MCP23017_ADDR, valveExpanderPins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
 static ValveBank valves(valveDriver, VALVE_COUNT);
 #else
 static const int8_t valvePins[] = VALVE_PINS;
 static ValveBank valves(valvePins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
 #endif
+// Valve switches: real inputs if configured, typed on the console in the simulator.
+#if defined(HOA_MCP23017_ADDR) || defined(SIM)
+#define HAVE_HOA 1
+static const hoa::Pins hoaPins[] = HOA_PINS;
+static hoa::Switches hoaSwitches(hoaPins, VALVE_COUNT);
+#ifdef SIM
+static uint16_t simHoaLevels = 0;
+#else
+static Mcp23017Inputs hoaInputs(i2cBus, HOA_MCP23017_ADDR, hoaSwitches.pinMask());
+#endif
+#endif
+#ifndef SIM
+static Ina219 ina(i2cBus, INA219_ADDR, INA219_SHUNT_MILLIOHM);
+static power::ValveCurrentCheck currentCheck;
+static Ina219::Reading supply;
+#endif
+static bool inaFitted = false;
+static uint16_t supplyMv = 0;         // 0 = not measured
+static uint8_t hoaManual = 0;         // zones whose switch is in HAND
+static uint8_t hoaLockout = 0;        // zones whose switch is in OFF
+static uint8_t ioFaults = 0;          // bit n = proto::IoDevice n does not answer
 static FlowMeter flow[FLOW_COUNT];
 static SoilMoisture soil;
 static OneWire oneWire(PIN_ONEWIRE);
@@ -169,6 +197,12 @@ static char cfgJson[2048];
 static void applySettings() {
     settings::applyTo(cfg, ctl.config());
     tzRule = settings::timeZone(cfg);
+#ifdef HAVE_HOA
+    hoaSwitches.setHandAlarm((uint32_t)cfg.handAlarmMin * 60);
+#endif
+#ifndef SIM
+    settings::applyTo(cfg, currentCheck.cfg);
+#endif
 }
 
 static void loadSettings() {
@@ -212,13 +246,16 @@ static uint32_t simLastMs = 0;
 static void simBegin() {
     for (uint8_t z = 0; z < VALVE_COUNT; z++) simRate[z] = (uint32_t)cfg.zone[z].nominalMlMin;
     for (uint8_t i = 0; i < proto::SOIL_CHANNELS; i++) soilPct[i] = 35.0f + 3.0f * i;
+    simHoaLevels = hoaSwitches.pinMask();  // every contact open ...
+    for (uint8_t z = 0; z < VALVE_COUNT; z++) simHoaLevels &= (uint16_t)~(1u << hoaPins[z].automatic);  // ... then all in AUTO
 }
 static void simTick() {
     uint32_t now = millis(), dt = now - simLastMs;
     if (dt < 100) return;
     simLastMs = now;
     for (uint8_t z = 0; z < VALVE_COUNT; z++) {
-        bool open = valves.isOpen(z);
+        // The switch is in series with the relay: HAND feeds the valve, OFF disconnects it.
+        bool open = ((valves.isOpen(z) || (hoaManual & (1u << z))) && !(hoaLockout & (1u << z)));
         if (open && zoneFlowSensor[z] < FLOW_COUNT) simFlowMl[zoneFlowSensor[z]] += simRate[z] * (dt / 60000.0);
         for (uint8_t ch = 0; ch < proto::SOIL_CHANNELS; ch++) {
             if (soilZoneOf(ch) != z) continue;
@@ -297,6 +334,7 @@ static void sendTelemetry() {
     if (!isnan(airRh)) t.airRhHalfPct = (uint8_t)lroundf(constrain(airRh, 0.0f, 100.0f) * 2);
     for (uint8_t z = 0; z < proto::ZONES && z < VALVE_COUNT; z++)
         t.todayDl[z] = (uint16_t)min<uint32_t>(ctl.dailyMl(z) / 100, 0xFFFF);
+    t.supplyMv = supplyMv;
     proto::Frame f = lora.make(proto::ADDR_GATEWAY);
     proto::encode(t, f);
     // Without a valid clock a sample cannot be placed in time later: send it live only.
@@ -310,6 +348,8 @@ static uint8_t statusFlags() {
     if (autoMode) fl |= proto::ST_AUTO;
     if (ctl.leakMask()) fl |= proto::ST_LEAK;
     if (rainSkipActive()) fl |= proto::ST_RAIN_SKIP;
+    if (hoaManual) fl |= proto::ST_HAND;
+    if (ioFaults) fl |= proto::ST_IO_FAULT;
 #ifdef SIM
     fl |= proto::ST_SIM;
 #endif
@@ -546,6 +586,27 @@ static void printStatus() {
     Serial.printf("  valve expander: %s, bus errors %u, restored %u\n", valves.driverOk() ? "ok" : "NOT ANSWERING",
                   valveDriver.errors(), valveDriver.restored());
 #endif
+#ifdef HAVE_HOA
+    Serial.print("  valve switches:");
+    for (uint8_t z = 0; z < VALVE_COUNT; z++)
+        Serial.printf(" %u=%s%s", z + 1, hoa::positionName(hoaSwitches.position(z)),
+                      hoaSwitches.faultMask() & (1u << z) ? "(CONTACT FAULT)" : "");
+#ifdef SIM
+    Serial.println("  (simulated)");
+#else
+    Serial.printf("  %s, bus errors %u, restored %u\n", hoaSwitches.readable() ? "ok" : "NOT READABLE: all treated as auto",
+                  hoaInputs.errors(), hoaInputs.restored());
+#endif
+#endif
+#ifndef SIM
+    if (!inaFitted)
+        Serial.println("  supply: INA219 not fitted (no supply voltage, no valve current check)");
+    else if (!ina.present())
+        Serial.println("  supply: INA219 NOT ANSWERING");
+    else
+        Serial.printf("  supply: %.2f V  %d mA%s  (idle %d mA, last valve step %d mA)\n", supply.busMv / 1000.0f, (int)supply.currentMa,
+                      supply.overflow ? " OVER RANGE" : "", (int)currentCheck.baselineMa(), (int)currentCheck.deltaMa());
+#endif
     if (logOk)
         Serial.printf("  log: %u waiting to upload%s, %u stored (room for %u), lost %u, flash %u/%u KiB\n", datalog.backlog(),
                       outboxStalled ? " (link down)" : "", datalog.head() - datalog.oldest(), datalog.capacity(), datalog.dropped,
@@ -670,6 +731,7 @@ static void help() {
     Serial.println("  set json | set reset              export as JSON, back to defaults");
 #ifdef SIM
     Serial.println("  sim <zone> <ml_per_min>           simulated flow of a zone (0 = dead zone)");
+    Serial.println("  hoa <zone> auto|hand|off          simulated valve switch");
 #else
     Serial.println("  cal dry|wet                       store moisture calibration point (all connected sensors)");
     Serial.println("  k <sensor> <pulses_per_litre>     flow sensor calibration");
@@ -757,6 +819,12 @@ static void handleLine(const char* line) {
 #ifdef SIM
     } else if (!strcmp(cmd, "sim") && zoneOk && n >= 3) {
         simRate[i1 - 1] = (uint32_t)f2;
+    } else if (!strcmp(cmd, "hoa") && zoneOk && n >= 3) {
+        const hoa::Pins& p = hoaPins[i1 - 1];
+        simHoaLevels |= (uint16_t)((1u << p.hand) | (1u << p.automatic));
+        if (!strcmp(s2, "hand")) simHoaLevels &= (uint16_t)~(1u << p.hand);
+        else if (!strcmp(s2, "auto")) simHoaLevels &= (uint16_t)~(1u << p.automatic);
+        else if (strcmp(s2, "off")) Serial.println("  position must be auto, hand or off; switch left in off");
 #else
     } else if (!strcmp(cmd, "cal") && n >= 2) {
         bool dry = !strcmp(s1, "dry");
@@ -787,6 +855,81 @@ static const char* eventName(irr::EventCode c) {
     return n[(uint8_t)c <= 5 ? (uint8_t)c : 0];
 }
 
+// An I/O chip stopped or started answering: console, event to the server, status flag.
+static void setIoFault(uint8_t device, bool lost, const char* name) {
+    const uint8_t bit = (uint8_t)(1u << device);
+    if (lost == (bool)(ioFaults & bit)) return;
+    ioFaults ^= bit;
+    Serial.printf("[%u] %s: %s\n", uptimeS(), name, lost ? "NOT ANSWERING" : "answering again");
+    sendEvent(proto::EV_IO, proto::NO_ZONE, device, lost ? 0 : 1, 0);
+}
+
+#ifdef HAVE_HOA
+static void pollSwitches(uint32_t now) {
+    static uint32_t last = 0;
+    uint16_t levels = 0;
+#ifdef SIM
+    if (now - last < 50) return;
+    last = now;
+    levels = simHoaLevels;
+    hoaSwitches.update(now, true, levels);
+#else
+    if (now - last < (hoaInputs.present() ? 50u : 1000u)) return;  // do not hammer a silent chip
+    last = now;
+    bool valid = hoaInputs.read(levels);
+    hoaSwitches.update(now, valid, levels);
+    setIoFault(proto::IO_SWITCH_INPUTS, !hoaSwitches.readable(), "valve switch inputs");
+#endif
+    hoaManual = hoaSwitches.manualMask();
+    hoaLockout = hoaSwitches.lockoutMask();
+    hoa::Change c;
+    while (hoaSwitches.popChange(c)) {
+        Serial.printf("[%u] zone %u switch: %s%s\n", uptimeS(), c.zone + 1, hoa::positionName(c.position),
+                      c.contactFault ? "  (BOTH CONTACTS CLOSED: check the wiring)" : "");
+        sendEvent(proto::EV_HOA, c.zone, (uint8_t)c.position | (c.contactFault ? proto::HOA_CONTACT_FAULT : 0), 0, 0);
+    }
+    uint8_t zone;
+    uint32_t seconds;
+    while (hoaSwitches.popHandAlarm(zone, seconds)) {
+        Serial.printf("[%u] zone %u switch LEFT IN HAND for %u min\n", uptimeS(), zone + 1, seconds / 60);
+        sendEvent(proto::EV_HAND_ALARM, zone, 0, seconds, 0);
+    }
+}
+#endif
+
+#ifndef SIM
+// Supply voltage for telemetry, and the current step when valve outputs change.
+static void pollSupply(uint32_t now) {
+    static uint32_t last = 0;
+    if (!inaFitted || now - last < (ina.present() ? 200u : 2000u)) return;
+    last = now;
+    Ina219::Reading r;
+    bool ok = ina.read(r);
+    setIoFault(proto::IO_CURRENT_SENSOR, !ina.present(), "INA219");
+    if (!ok) {
+        if (!ina.present()) supplyMv = 0;
+        return;
+    }
+    supply = r;
+    supplyMv = (uint16_t)constrain(r.busMv, 0, 65535);
+    uint8_t mask = 0;
+    for (uint8_t i = 0; i < VALVE_COUNT; i++)
+        if (valves.isOpen(i)) mask |= (uint8_t)(1u << i);
+    // Over range means more than the shunt can measure: certainly too much.
+    power::Verdict v = currentCheck.update(now, mask, r.overflow ? INT16_MAX : r.currentMa, hoaManual != 0);
+    if (v != power::Verdict::Low && v != power::Verdict::High) return;
+    const bool high = v == power::Verdict::High;
+    Serial.printf("[%u] VALVE CURRENT %s: step %d mA with outputs 0x%02X (limits %d..%d mA per valve)%s\n", uptimeS(),
+                  high ? "TOO HIGH" : "too low", (int)currentCheck.deltaMa(), currentCheck.judgedMask(), (int)cfg.valveMinMa,
+                  (int)cfg.valveMaxMa, high ? ", stopping" : " (broken wire or dead coil?)");
+    sendEvent(proto::EV_VALVE_CURRENT, ctl.activeZone(), high ? 2 : 1, (uint32_t)currentCheck.deltaMa(), currentCheck.judgedMask());
+    if (high) {
+        ctl.stopAll();
+        valves.closeAll();
+    }
+}
+#endif
+
 static void applyValves() {
     uint8_t want = ctl.valveMask();
     for (uint8_t i = 0; i < VALVE_COUNT; i++) {
@@ -797,16 +940,12 @@ static void applyValves() {
     }
     valves.tick();
 #ifdef VALVES_ON_EXPANDER
-    static bool wasOk = true;
-    if (valves.driverOk() != wasOk) {
-        wasOk = valves.driverOk();
-        Serial.println(wasOk ? "valves: expander answering again" : "valves: EXPANDER NOT ANSWERING");
-    }
+    setIoFault(proto::IO_VALVE_EXPANDER, !valves.driverOk(), "valve expander");
 #endif
 }
 
 void setup() {
-#ifdef VALVES_ON_EXPANDER
+#ifndef SIM
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
 #endif
     bool valvesOk = valves.begin();  // outputs off before anything else
@@ -850,9 +989,13 @@ void setup() {
 #ifdef SIM
     simBegin();
 #else
-#ifndef VALVES_ON_EXPANDER
-    Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
+#if defined(HAVE_HOA)
+    Serial.printf("valve switches: MCP23017 at 0x%02X %s\n", HOA_MCP23017_ADDR,
+                  hoaInputs.begin() ? "found" : "NOT ANSWERING: every switch is treated as auto");
 #endif
+    inaFitted = ina.begin();
+    Serial.println(inaFitted ? "INA219 found: supply voltage and valve current are checked"
+                             : "INA219 not found: no supply voltage, no valve current check");
     rtcPresent = rtc.probe();
     uint32_t rtcEpoch = 0;
     if (rtcPresent && rtc.read(rtcEpoch)) {
@@ -897,8 +1040,16 @@ void loop() {
     irr::Inputs in;
     in.nowMs = now;
     for (uint8_t s = 0; s < FLOW_COUNT && s < irr::MAX_FLOW; s++) in.flowMl[s] = flowMl(s);
+#ifdef HAVE_HOA
+    pollSwitches(now);
+#endif
+    in.manualMask = hoaManual;
+    in.lockoutMask = hoaLockout;
     ctl.tick(in);
     applyValves();
+#ifndef SIM
+    pollSupply(now);
+#endif
     irr::Event e;
     while (ctl.popEvent(e)) {
         Serial.printf("[%u] %s: zone/sensor %u detail %u  %.2f L  %u s\n", uptimeS(), eventName(e.code), e.zone + 1, e.detail,

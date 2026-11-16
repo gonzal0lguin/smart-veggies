@@ -26,6 +26,9 @@ static const Def GLOBALS[] = {
     {"settle_s", 1, 120},
     {"leak_ml", 50, 100000},
     {"leak_window_s", 30, 86400},
+    {"hand_alarm_min", 0, 1440},
+    {"valve_min_ma", 0, 5000},
+    {"valve_max_ma", 0, 10000},
     {"tz.std_min", -720, 840},
     {"dst.minutes", 0, 120},
     {"dst.start_month", 1, 12},
@@ -127,6 +130,7 @@ const char* check(const Settings& s) {
             return "nominal_ml_min must lie between min_ml_min and max_ml_min";
         if (z.maxRunMl > z.maxDailyMl) return "max_run_ml must not exceed max_daily_ml";
     }
+    if (s.valveMinMa && s.valveMaxMa && s.valveMinMa >= s.valveMaxMa) return "valve_min_ma must be below valve_max_ma";
     if (s.dstMin && s.dstStartMonth == s.dstEndMonth) return "dst start and end must be in different months";
     return nullptr;
 }
@@ -250,6 +254,11 @@ void applyTo(const Settings& s, irr::Config& cfg) {
     cfg.settleS = (uint16_t)s.settleS;
     cfg.leakMl = (uint32_t)s.leakMl;
     cfg.leakWindowS = (uint16_t)s.leakWindowS;
+}
+
+void applyTo(const Settings& s, power::CurrentConfig& cfg) {
+    cfg.minMa = (uint16_t)s.valveMinMa;
+    cfg.maxMa = (uint16_t)s.valveMaxMa;
 }
 
 timeconv::TimeZone timeZone(const Settings& s) {

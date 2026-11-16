@@ -32,6 +32,9 @@ can change constants used here.
 | `set telemetry_s 10`, press EN | still 10 s after the reboot; `set reset` restores 60 | |
 | `set tz.std_min 60`, `set dst.minutes 60`, `time 1774745940` | `status`: 01:59 standard time; a minute later 03:00 summer time (EU rule, 29 March 2026) | |
 | `time 1792889940` | 02:59 summer time, a minute later 02:00 standard time (25 October 2026) | |
+| `hoa 2 hand` | `zone 2 switch: hand`; flow 1 counts up with no run and no leak alarm; `status` shows `2=hand` | |
+| `hoa 2 auto`, then `hoa 1 off` and `water 1 1` | request refused; `hoa 1 off` during a run stops it at once | |
+| `set hand_alarm_min 1`, `hoa 3 hand`, wait | `LEFT IN HAND for 1 min`, repeated every minute until `hoa 3 auto` | |
 
 Zone/sensor numbers in the console start at 1. `help` lists everything.
 
@@ -121,6 +124,28 @@ relay inputs to GPA0–GPA5, **each with a 10 k pull resistor to its off level**
 | Flash `node` (same `config.h`), `water 1 1` with the expander unplugged | run ends in a no-flow fault, `status` shows `valve expander: NOT ANSWERING` | |
 | Relay coil switching next to the I2C wires for an hour (`cycle` repeatedly) | `bus errors` stays 0 or very low | |
 
+## Step 7 — supply monitor and valve switches (when the parts arrive)
+
+INA219 module in the supply line before the valve rail (I2C address 0x40).
+Switches: one HAND-OFF-AUTO switch per valve with a second pole for sensing
+(common to GND, HAND throw and AUTO throw to two inputs of a second MCP23017 at
+0x21; wiring in `firmware/lib/hoa/hoa.h`). Uncomment `HOA_MCP23017_ADDR` in
+`include/config.h`, then `./scripts/test.sh io`.
+
+| Check | Expected | OK? |
+|---|---|---|
+| Boot | `INA219 at 0x40: found`; the voltage line matches a multimeter within ~0.1 V | |
+| `on 1 5` with a valve connected | `valve step ... mA: ok`. Write the step down: ______ mA | |
+| `on 1 5` with the valve wire pulled off | `TOO LOW`. Write the step down (relay only): ______ mA | |
+| Compare the two steps with the limits | `valve_min_ma` (default 100) must lie between them; change it with `set` on the node if not | |
+| Each switch through HAND, OFF, AUTO | one line per change with the right zone; no extra lines while the lever moves | |
+| Unplug the switch expander | `NOT READABLE` after about 3 s; positions return when it is plugged back | |
+| Flash `node`, switch 1 to HAND with water on | valve opens with no firmware involved; `status`: `1=hand`; no leak alarm; server gets a `hoa` event | |
+| Switch 1 to OFF, `water 1 1` | refused; valve stays shut | |
+| `water 2 1` with valve 2's wire pulled off | `VALVE CURRENT too low` on the console and a `valve_current` event, before the no-flow fault | |
+| Unplug the INA219 while the node runs | `INA219: NOT ANSWERING`, an `io` event, status `io_fault`; watering still works | |
+| ESP32 held in reset, switch 3 to HAND | valve 3 opens (hand operation needs no firmware) | |
+
 ## Known limitations (deliberate, to do next)
 
 - **Clock**: DS3231 support is written but untested (see Step 4). Without the
@@ -134,7 +159,12 @@ relay inputs to GPA0–GPA5, **each with a 10 k pull resistor to its off level**
   server (the reserved CONFIG message) is not written yet.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
-- The LCD/knob UI, service WiFi, HOA switch inputs and INA219 are not written yet.
+- The LCD/knob UI and service WiFi are not written yet.
+- Valve current: a step that is too low is only reported (the no-flow fault
+  stops the run); one that is too high stops everything. Nothing is checked
+  while a switch is in HAND. The `flow` and `valves` bring-up tests do not
+  read the switches. No low-supply-voltage alarm on the node: the voltage is
+  in telemetry (`supply_v`) for the server to judge.
 - Data log: while catching up after an outage, telemetry on the dashboards lags
   until the queue is empty (status stays live). No SD card support yet.
 - The weather forecast and each recommendation are archived
@@ -143,8 +173,8 @@ relay inputs to GPA0–GPA5, **each with a 10 k pull resistor to its off level**
 - Soil probes are identified by bus order, not by address.
 - Valves are driven from GPIOs by default; the MCP23017 backend is written
   and checked against a register model of the chip only (Step 6). A failing
-  expander is shown on the console and in `status` but is not yet sent as an
-  event to the server (a zone that cannot open still reports a no-flow fault).
+  expander, switch-input chip or INA219 is reported as an `io` event and sets
+  `io_fault` in the status.
   The `flow` bring-up test still uses GPIO relays only.
 - Whether the YF-S201 can measure drip flow is still open (Phase 1, test 4). If
   not, zones fall back to timed watering until a low-flow sensor is fitted.

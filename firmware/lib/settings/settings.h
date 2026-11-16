@@ -15,6 +15,7 @@
 
 #include "irrigation.h"
 #include "timeconv.h"
+#include "valve_current.h"
 
 namespace settings {
 
@@ -42,6 +43,10 @@ struct Settings {
     int32_t settleS = 10;       // pause after a valve closes
     int32_t leakMl = 500;       // this much flow with the valves closed ...
     int32_t leakWindowS = 600;  // ... within this window = leak alarm
+    int32_t handAlarmMin = 30;  // repeat an alarm while a valve switch is left in HAND, 0 = never
+    // Supply current step expected per open valve (INA219). 0 = that side is not checked.
+    int32_t valveMinMa = 100;   // less = broken wire or dead coil (event only)
+    int32_t valveMaxMa = 1500;  // more = short: the run is stopped
     // Timezone. With dstMin = 0 the node uses the offset the gateway (or the
     // console) last gave it. With dstMin > 0 it computes local time itself from
     // tzStdMin and the rule below, so the change happens without a gateway.
@@ -87,5 +92,6 @@ Result fromJson(Settings& s, const char* json, ImportReport* report = nullptr);
 // Copies limits and timing; the wiring (zone count, flow sensors, master valve) is not touched.
 void applyTo(const Settings& s, irr::Config& cfg);
 timeconv::TimeZone timeZone(const Settings& s);
+void applyTo(const Settings& s, power::CurrentConfig& cfg);
 
 }  // namespace settings

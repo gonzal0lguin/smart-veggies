@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 PIO="${PIO:-pio}"
 command -v "$PIO" >/dev/null 2>&1 || PIO="$HOME/.platformio/penv/bin/pio"
 
-TESTS="lora_range soil flow valves climate"
+TESTS="lora_range soil flow valves climate io"
 
 usage() {
     echo "usage: $0 <test> [port]   |   $0 build-all"
@@ -19,6 +19,7 @@ usage() {
     echo "  flow         flow sensors: pulses, calibration, dose-by-volume with a valve"
     echo "  valves       relay outputs: timed on/off, cycling"
     echo "  climate      I2C scan, DS18B20 probes, DHT11"
+    echo "  io           INA219 supply monitor, HAND-OFF-AUTO switch inputs"
     exit 1
 }
 

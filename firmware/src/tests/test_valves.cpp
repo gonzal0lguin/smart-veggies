@@ -17,6 +17,7 @@
 #include <Arduino.h>
 
 #include "config.h"
+#include "mcp23017.h"
 #include "serial_cmd.h"
 #include "valves.h"
 #include "wire_bus.h"

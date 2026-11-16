@@ -35,6 +35,8 @@ enum StatusFlags : uint8_t {
     ST_LEAK = 4,       // flow with every valve closed
     ST_SIM = 8,        // simulated sensors
     ST_RAIN_SKIP = 16,
+    ST_HAND = 32,      // at least one valve switch is in HAND
+    ST_IO_FAULT = 64,  // an I/O chip (valve expander, switch inputs, current sensor) does not answer
 };
 
 struct Status {
@@ -53,13 +55,19 @@ struct Status {
 struct Event {
     uint32_t epoch = 0;
     uint16_t id = 0;     // increments per event, lets the server spot gaps/duplicates
-    uint8_t code = 0;    // irr::EventCode, or EV_BOOT
+    uint8_t code = 0;    // irr::EventCode, or one of the EV_ codes below
     uint8_t zone = NO_ZONE;
     uint8_t detail = 0;
     uint32_t a = 0;
     uint32_t b = 0;
 };
-constexpr uint8_t EV_BOOT = 0x80;
+constexpr uint8_t EV_BOOT = 0x80;           // detail = reset reason
+constexpr uint8_t EV_HOA = 0x81;            // valve switch moved: zone, detail = position (0 auto, 1 hand, 2 off) | HOA_CONTACT_FAULT
+constexpr uint8_t EV_HAND_ALARM = 0x82;     // switch left in HAND: zone, a = seconds so far
+constexpr uint8_t EV_VALVE_CURRENT = 0x83;  // zone = active zone, detail = 1 too low / 2 too high, a = step in mA, b = valve mask
+constexpr uint8_t EV_IO = 0x84;             // detail = IoDevice, a = 1 answering again / 0 lost
+constexpr uint8_t HOA_CONTACT_FAULT = 0x80;
+enum IoDevice : uint8_t { IO_VALVE_EXPANDER = 1, IO_SWITCH_INPUTS = 2, IO_CURRENT_SENSOR = 3 };
 
 enum CmdCode : uint8_t {
     CMD_WATER_VOLUME = 1,  // arg = decilitres, arg2 = max seconds (0 = zone default)

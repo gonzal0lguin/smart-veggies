@@ -3,7 +3,7 @@
 #ifdef ARDUINO
 #include <Wire.h>
 
-#include "mcp23017.h"
+#include "i2c_bus.h"
 
 class WireBus : public I2cBus {
    public:

@@ -10,6 +10,7 @@ TESTS = {
     "flow": "Flow sensors: pulse counting, calibration, dose-by-volume with a valve",
     "valves": "Relay outputs: timed on/off, boot state, cycling",
     "climate": "I2C scan, DS18B20 soil temperature probes, DHT11 air temp/humidity",
+    "io": "INA219 supply voltage and valve current, HAND-OFF-AUTO switch inputs",
 }
 
 name = os.environ.get("TEST", "").strip().lower().replace("-", "_")

@@ -15,14 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "i2c_bus.h"
 #include "valve_driver.h"
-
-// Register-oriented I2C access: "write n bytes starting at register reg".
-struct I2cBus {
-    virtual ~I2cBus() {}
-    virtual bool write(uint8_t addr, uint8_t reg, const uint8_t* data, size_t n) = 0;
-    virtual bool read(uint8_t addr, uint8_t reg, uint8_t* data, size_t n) = 0;
-};
 
 class Mcp23017Valves : public ValveDriver {
    public:

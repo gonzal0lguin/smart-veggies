@@ -177,6 +177,22 @@ static void test_apply_to_irrigation_config_keeps_the_wiring() {
     TEST_ASSERT_EQUAL(800, c.leakMl);
 }
 
+static void test_valve_current_and_hand_alarm() {
+    Settings s;
+    power::CurrentConfig c;
+    TEST_ASSERT_EQUAL(0, (int)set(s, "valve_min_ma", 150));
+    TEST_ASSERT_EQUAL(0, (int)set(s, "valve_max_ma", 900));
+    applyTo(s, c);
+    TEST_ASSERT_EQUAL(150, c.minMa);
+    TEST_ASSERT_EQUAL(900, c.maxMa);
+    TEST_ASSERT_EQUAL((int)Result::Inconsistent, (int)set(s, "valve_min_ma", 900));
+    TEST_ASSERT_EQUAL(0, (int)set(s, "valve_max_ma", 0));  // 0 = side not checked, any minimum goes
+    TEST_ASSERT_EQUAL(0, (int)set(s, "valve_min_ma", 900));
+    TEST_ASSERT_EQUAL(0, (int)set(s, "hand_alarm_min", 0));
+    TEST_ASSERT_EQUAL((int)Result::OutOfRange, (int)set(s, "hand_alarm_min", 2000));
+    TEST_ASSERT_EQUAL(0, s.handAlarmMin);
+}
+
 static void test_time_zone() {
     Settings s;
     TEST_ASSERT_EQUAL(0, timeZone(s).dstMin);
@@ -202,6 +218,7 @@ int main(int, char**) {
     RUN_TEST(test_json_import_is_tolerant_of_other_firmware_versions);
     RUN_TEST(test_json_errors_leave_settings_untouched);
     RUN_TEST(test_apply_to_irrigation_config_keeps_the_wiring);
+    RUN_TEST(test_valve_current_and_hand_alarm);
     RUN_TEST(test_time_zone);
     return UNITY_END();
 }
