@@ -45,6 +45,13 @@
 #define ZONE_FLOW_SENSOR {0, 0, 1, 1, 2, 2}
 // Most opto-isolated relay boards switch ON when the input is pulled LOW.
 #define VALVE_RELAY_ACTIVE_LOW 1
+// IO board: relays on an MCP23017 I2C expander instead of the GPIOs above.
+// Uncomment the address (0x20..0x27, set by the A0-A2 jumpers) to use it in
+// the node firmware and the `valves` bring-up test. Each relay input needs a
+// pull resistor to its OFF level (to 3.3 V for an active-low board): the
+// expander's pins are inputs until the firmware has started.
+// #define VALVE_MCP23017_ADDR 0x20
+#define VALVE_MCP_PINS {0, 1, 2, 3, 4, 5}   // expander pin per valve: 0-7 = GPA0-7, 8-15 = GPB0-7
 
 // ------------------------------------------------------------------- Zones
 // Zone limits (max run time/volume, flow thresholds), which zone each moisture

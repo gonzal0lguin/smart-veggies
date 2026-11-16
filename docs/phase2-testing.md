@@ -102,6 +102,25 @@ filesystem and takes a few seconds longer. Works with `node-sim` too.
 | Node with no clock (no RTC, gateway off) | telemetry not logged (`status`: stored count only rises with events) | |
 | After a week | `status`: flash use steady, `lost 0`; `log` shows no write errors | |
 
+## Step 6 — relays on the MCP23017 expander (when the module arrives)
+
+Wire the expander to I2C (SDA 21, SCL 22, 3.3 V, address jumpers to GND = 0x20),
+relay inputs to GPA0–GPA5, **each with a 10 k pull resistor to its off level**
+(3.3 V for an active-low relay board). Uncomment `VALVE_MCP23017_ADDR` in
+`include/config.h`, then `./scripts/test.sh valves`.
+
+| Check | Expected | OK? |
+|---|---|---|
+| Power-up, EN reset, flashing | no relay clicks | |
+| `status` | `MCP23017 at 0x20: ok, bus errors 0, restored 0` | |
+| `on 1 5`, `cycle` | same behaviour as on GPIOs | |
+| Unplug the expander's 3.3 V while a relay is on | relay drops; `status`: NOT ANSWERING | |
+| Plug it back within the time limit | relay comes back on within about a second; `restored 1` | |
+| Unplug SDA, `on 2 5` | nothing switches, `status`: NOT ANSWERING; after reconnecting everything is off | |
+| Boot with the expander missing | no crash; `on` does nothing | |
+| Flash `node` (same `config.h`), `water 1 1` with the expander unplugged | run ends in a no-flow fault, `status` shows `valve expander: NOT ANSWERING` | |
+| Relay coil switching next to the I2C wires for an hour (`cycle` repeatedly) | `bus errors` stays 0 or very low | |
+
 ## Known limitations (deliberate, to do next)
 
 - **Clock**: DS3231 support is written but untested (see Step 4). Without the
@@ -122,6 +141,10 @@ filesystem and takes a few seconds longer. Works with `node-sim` too.
   (`garden/brain/forecast`, `.../recommendation`), checked only with a canned
   forecast in the smoke test: the real Open-Meteo request has not been run.
 - Soil probes are identified by bus order, not by address.
-- Valves are driven from GPIOs; the I2C-expander backend comes with the IO board.
+- Valves are driven from GPIOs by default; the MCP23017 backend is written
+  and checked against a register model of the chip only (Step 6). A failing
+  expander is shown on the console and in `status` but is not yet sent as an
+  event to the server (a zone that cannot open still reports a no-flow fault).
+  The `flow` bring-up test still uses GPIO relays only.
 - Whether the YF-S201 can measure drip flow is still open (Phase 1, test 4). If
   not, zones fall back to timed watering until a low-flow sensor is fitted.

@@ -29,8 +29,8 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
 | 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
 | 3 | Settings from the server (CONFIG message) · calibration reported once per boot | todo | needs protocol + gateway + server changes |
-| 3 | HOA switch inputs, INA219 supply/valve current | todo | needs the MCP23017 / INA219 modules to test |
-| 3 | `ValveBank` MCP23017 backend | **todo — next** | section 4.10; frees the SPI pins |
+| 3 | HOA switch inputs, INA219 supply/valve current | **todo — next** | HOA inputs go on the free pins of the same MCP23017 |
+| 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
 | 3 | LCD + knob UI, service WiFi + OTA | todo | display choice in 4.5 |
 | 3 | Forecast and recommendations published to MQTT so they are archived | done (smoke-tested with a canned forecast; live Open-Meteo request never run) | `garden/brain/forecast`; `weather.csv`, `recommendations.csv` from the export |
 | 4 | Core + IO-1 schematics and layout (KiCad), enclosure | todo | after the Phase 1 results; includes the microSD socket (12.2) |
@@ -42,14 +42,14 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** MCP23017 valve backend → HOA/INA219 →
+**Next for a software session, in order:** HOA/INA219 →
 LCD/knob UI → service WiFi/OTA → settings over the link (CONFIG) → KiCad.
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 77 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 85 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py
@@ -404,8 +404,11 @@ boards.**
    pin tied to the watchdog (3 GPIOs for any number of outputs).
 5. Beyond one enclosure: RS-485 bed modules, each with its own small MCU.
 
-Firmware impact is small: `ValveBank` gets a pin-driver backend (GPIO now,
-MCP23017 later); nothing above it changes.
+Firmware impact is small: `ValveBank` drives a `ValveDriver` (GPIO on the
+breadboard, `Mcp23017Valves` on the IO board, chosen in `config.h`); nothing
+above it changes. The expander driver rewrites its outputs every second, so a
+chip that lost power comes back in the wanted state, and a chip that stops
+answering is reported; a zone asked to run meanwhile ends in a no-flow fault.
 
 ### 4.11 Expansion strategy
 

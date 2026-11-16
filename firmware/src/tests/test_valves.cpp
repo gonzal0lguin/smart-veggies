@@ -9,14 +9,30 @@
 //   - `cycle` steps through all relays.
 // Then connect a valve + 12 V and listen for it opening.
 // Valves are numbered from 1. Every `on` has a time limit (default 10 s, max 600 s).
+//
+// With VALVE_MCP23017_ADDR defined in include/config.h the relays are driven
+// through the MCP23017 expander instead of GPIOs. Extra checks for that case:
+//   - pull the expander's power or SDA while a relay is on: the relay drops,
+//     `status` says NOT ANSWERING; reconnect and it comes back within a second.
 #include <Arduino.h>
 
 #include "config.h"
 #include "serial_cmd.h"
 #include "valves.h"
+#include "wire_bus.h"
 
+#ifdef VALVE_MCP23017_ADDR
+#include <Wire.h>
+static const uint8_t valvePins[] = VALVE_MCP_PINS;
+static WireBus i2cBus;
+static Mcp23017Valves valveDriver(i2cBus, VALVE_MCP23017_ADDR, valvePins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
+static ValveBank valves(valveDriver, VALVE_COUNT);
+#define PIN_KIND "expander pin "
+#else
 static const int8_t valvePins[] = VALVE_PINS;
 static ValveBank valves(valvePins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
+#define PIN_KIND "GPIO"
+#endif
 static LineReader console;
 
 static int cycleNext = -1;
@@ -34,13 +50,20 @@ static void help() {
 static void status() {
     for (uint8_t i = 0; i < valves.count(); i++) {
         if (valves.isOpen(i))
-            Serial.printf("  valve %u (GPIO%d): OPEN, %.1f s left\n", i + 1, valvePins[i], valves.remainingMs(i) / 1000.0f);
+            Serial.printf("  valve %u (" PIN_KIND "%d): OPEN, %.1f s left\n", i + 1, valvePins[i], valves.remainingMs(i) / 1000.0f);
         else
-            Serial.printf("  valve %u (GPIO%d): closed\n", i + 1, valvePins[i]);
+            Serial.printf("  valve %u (" PIN_KIND "%d): closed\n", i + 1, valvePins[i]);
     }
+#ifdef VALVE_MCP23017_ADDR
+    Serial.printf("  MCP23017 at 0x%02X: %s, bus errors %u, restored %u\n", VALVE_MCP23017_ADDR,
+                  valves.driverOk() ? "ok" : "NOT ANSWERING", valveDriver.errors(), valveDriver.restored());
+#endif
 }
 
 void setup() {
+#ifdef VALVE_MCP23017_ADDR
+    Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
+#endif
     valves.begin();  // first thing: outputs to a safe level
     Serial.begin(115200);
     delay(500);

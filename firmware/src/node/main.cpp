@@ -29,11 +29,11 @@
 #include "soil_moisture.h"
 #include "timeconv.h"
 #include "valves.h"
+#include "wire_bus.h"
 
 enum Source : uint8_t { SRC_CONSOLE = 1, SRC_SCHEDULE = 2, SRC_REMOTE = 3 };
 
 // ------------------------------------------------------------------ hardware
-static const int8_t valvePins[] = VALVE_PINS;
 static const uint8_t flowPins[] = FLOW_PINS;
 static const uint8_t zoneFlowSensor[] = ZONE_FLOW_SENSOR;
 static const uint8_t adsAddresses[] = SOIL_ADS_ADDRESSES;
@@ -41,7 +41,16 @@ static const uint8_t adcPins[] = SOIL_FALLBACK_ADC_PINS;
 static const uint8_t linkKey[] = LINK_KEY;
 static const size_t linkKeyLen = sizeof(linkKey) - 1;
 
+#if defined(VALVE_MCP23017_ADDR) && !defined(SIM)
+#define VALVES_ON_EXPANDER 1
+static const uint8_t valveExpanderPins[] = VALVE_MCP_PINS;
+static WireBus i2cBus;
+static Mcp23017Valves valveDriver(i2cBus, VALVE_MCP23017_ADDR, valveExpanderPins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
+static ValveBank valves(valveDriver, VALVE_COUNT);
+#else
+static const int8_t valvePins[] = VALVE_PINS;
 static ValveBank valves(valvePins, VALVE_COUNT, VALVE_RELAY_ACTIVE_LOW);
+#endif
 static FlowMeter flow[FLOW_COUNT];
 static SoilMoisture soil;
 static OneWire oneWire(PIN_ONEWIRE);
@@ -533,6 +542,10 @@ static void printStatus() {
                       valves.isOpen(z) ? "OPEN" : "shut", ctl.fault(z), ctl.dailyMl(z) / 1000.0f, isnan(m) ? "n/a " : "",
                       isnan(m) ? 0.0f : m);
     }
+#ifdef VALVES_ON_EXPANDER
+    Serial.printf("  valve expander: %s, bus errors %u, restored %u\n", valves.driverOk() ? "ok" : "NOT ANSWERING",
+                  valveDriver.errors(), valveDriver.restored());
+#endif
     if (logOk)
         Serial.printf("  log: %u waiting to upload%s, %u stored (room for %u), lost %u, flash %u/%u KiB\n", datalog.backlog(),
                       outboxStalled ? " (link down)" : "", datalog.head() - datalog.oldest(), datalog.capacity(), datalog.dropped,
@@ -783,10 +796,20 @@ static void applyValves() {
         if (!on && valves.isOpen(i)) valves.close(i);
     }
     valves.tick();
+#ifdef VALVES_ON_EXPANDER
+    static bool wasOk = true;
+    if (valves.driverOk() != wasOk) {
+        wasOk = valves.driverOk();
+        Serial.println(wasOk ? "valves: expander answering again" : "valves: EXPANDER NOT ANSWERING");
+    }
+#endif
 }
 
 void setup() {
-    valves.begin();  // outputs off before anything else
+#ifdef VALVES_ON_EXPANDER
+    Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
+#endif
+    bool valvesOk = valves.begin();  // outputs off before anything else
     Serial.begin(115200);
     delay(300);
     Serial.printf("\n=== smart-veggies node %s%s ===\n", FW_VERSION,
@@ -798,6 +821,12 @@ void setup() {
     );
 #ifdef LINK_KEY_IS_DEFAULT
     Serial.println("WARNING: default LINK_KEY in use. Create include/secrets.h before deploying.");
+#endif
+#ifdef VALVES_ON_EXPANDER
+    Serial.printf("valves: MCP23017 at 0x%02X %s\n", VALVE_MCP23017_ADDR,
+                  valvesOk ? "found" : "NOT ANSWERING: no valve can open until it does");
+#else
+    (void)valvesOk;
 #endif
     prefs.begin("node", false);
     autoMode = prefs.getBool("auto", true);
@@ -821,7 +850,9 @@ void setup() {
 #ifdef SIM
     simBegin();
 #else
+#ifndef VALVES_ON_EXPANDER
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
+#endif
     rtcPresent = rtc.probe();
     uint32_t rtcEpoch = 0;
     if (rtcPresent && rtc.read(rtcEpoch)) {
