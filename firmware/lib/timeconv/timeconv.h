@@ -29,4 +29,26 @@ bool fromRtcRegs(const uint8_t regs[RTC_REGS], uint32_t& epoch);
 // Earliest time accepted as "real": 2024-01-01. Anything before means "not set".
 constexpr uint32_t MIN_VALID_EPOCH = 1704067200UL;
 
+// ---- local time
+// A daylight-saving change: "the <week>-th <weekday> of <month> at <hour>:00",
+// in the local time in force just before the change (as in POSIX TZ strings).
+struct DstRule {
+    uint8_t month;    // 1..12
+    uint8_t week;     // 1..4, 5 = last
+    uint8_t weekday;  // 0 = Sunday
+    uint8_t hour;     // 0..24 (24 = midnight at the end of that day)
+};
+
+struct TimeZone {
+    int16_t stdMin = 0;  // standard time = UTC + stdMin
+    int16_t dstMin = 0;  // extra minutes while daylight saving is on, 0 = none
+    DstRule start = {3, 5, 0, 2};
+    DstRule end = {10, 5, 0, 3};
+};
+
+// The moment a rule points at in `year`, as seconds on the local wall clock.
+uint32_t ruleTime(const DstRule& r, uint16_t year);
+bool dstActive(const TimeZone& tz, uint32_t utc);
+int16_t offsetMinutes(const TimeZone& tz, uint32_t utc);  // local = UTC + this
+
 }  // namespace timeconv

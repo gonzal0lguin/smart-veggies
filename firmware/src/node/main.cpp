@@ -25,6 +25,7 @@
 #include "messages.h"
 #include "scheduler.h"
 #include "serial_cmd.h"
+#include "settings.h"
 #include "soil_moisture.h"
 #include "timeconv.h"
 #include "valves.h"
@@ -35,7 +36,6 @@ enum Source : uint8_t { SRC_CONSOLE = 1, SRC_SCHEDULE = 2, SRC_REMOTE = 3 };
 static const int8_t valvePins[] = VALVE_PINS;
 static const uint8_t flowPins[] = FLOW_PINS;
 static const uint8_t zoneFlowSensor[] = ZONE_FLOW_SENSOR;
-static const uint8_t soilZone[] = SOIL_CHANNEL_ZONE;
 static const uint8_t adsAddresses[] = SOIL_ADS_ADDRESSES;
 static const uint8_t adcPins[] = SOIL_FALLBACK_ADC_PINS;
 static const uint8_t linkKey[] = LINK_KEY;
@@ -54,23 +54,24 @@ static LineReader console;
 static FsStorage logStore;
 static dlog::Log datalog(logStore, LOG_MAX_SEGMENTS);
 
+static_assert(VALVE_COUNT == settings::ZONES && VALVE_COUNT == proto::ZONES, "zone count mismatch");
+static_assert(settings::SOIL_CHANNELS == proto::SOIL_CHANNELS, "soil channel count mismatch");
+
+// Wiring comes from config.h; limits and timing come from the settings
+// (defaults in lib/settings, changes stored in NVS, `set` on the console).
 static irr::Config makeIrrConfig() {
     irr::Config c;
     c.zones = VALVE_COUNT;
-    for (uint8_t z = 0; z < VALVE_COUNT; z++) {
-        irr::ZoneConfig& zc = c.zone[z];
-        zc.flowSensor = zoneFlowSensor[z] < FLOW_COUNT ? zoneFlowSensor[z] : irr::NONE;
-        zc.maxRunS = ZONE_MAX_RUN_S;
-        zc.maxRunMl = ZONE_MAX_RUN_L * 1000UL;
-        zc.maxDailyMl = ZONE_MAX_DAILY_L * 1000UL;
-        zc.nominalMlPerMin = ZONE_NOMINAL_ML_MIN;
-        zc.minMlPerMin = ZONE_MIN_ML_MIN;
-        zc.maxMlPerMin = ZONE_MAX_ML_MIN;
-    }
+    for (uint8_t z = 0; z < VALVE_COUNT; z++)
+        c.zone[z].flowSensor = zoneFlowSensor[z] < FLOW_COUNT ? zoneFlowSensor[z] : irr::NONE;
+    settings::applyTo(settings::Settings(), c);
     return c;
 }
 static irr::Controller ctl(makeIrrConfig());
 static sched::Scheduler schedule;
+static sched::RainSkip rainSkip;
+static settings::Settings cfg;
+static timeconv::TimeZone tzRule;  // from cfg; used when cfg.dstMin != 0
 
 // --------------------------------------------------------------------- state
 static bool radioOk = false;
@@ -79,7 +80,7 @@ static uint32_t cmdCounter = 0;       // last accepted authenticated counter (pe
 static uint8_t lastCmdSeq = 0;
 static proto::Ack lastCmdAck;         // re-sent when the gateway retries the same command
 static uint16_t eventId = 0;
-static uint32_t rainSkipUntilS = 0;   // uptime seconds; schedules suspended until then
+static uint32_t savedRainSkip = 0;    // rain-skip end (UTC) as stored in NVS
 static bool statusDue = true;
 
 // Outbox: telemetry and events are appended to the flash log and uploaded
@@ -119,7 +120,10 @@ static struct {
         }
         return baseEpoch + el / 1000;
     }
-    uint32_t local() { return valid ? utc() + (int32_t)tzMin * 60 : 0; }
+    // Offset from the daylight-saving rule if one is configured, otherwise the
+    // fixed offset last given by the gateway or the console.
+    int16_t offsetMin() { return tzRule.dstMin ? timeconv::offsetMinutes(tzRule, utc()) : tzMin; }
+    uint32_t local() { return valid ? utc() + (int32_t)offsetMin() * 60 : 0; }
 } wallClock;
 
 static Ds3231 rtc;
@@ -135,8 +139,8 @@ static void setClock(uint32_t epoch, int16_t tzMin, const char* source) {
     if (tzMin != wallClock.tzMin || !prefs.isKey("tz")) prefs.putShort("tz", tzMin);
     wallClock.tzMin = tzMin;
     bool saved = rtcPresent && rtc.write(epoch);
-    Serial.printf("clock set from %s: %u (tz %+d min)%s\n", source, epoch, tzMin,
-                  saved ? ", RTC updated" : rtcPresent ? ", RTC WRITE FAILED" : "");
+    Serial.printf("clock set from %s: %u (tz %+d min%s)%s\n", source, epoch, wallClock.offsetMin(),
+                  tzRule.dstMin ? ", from the DST rule" : "", saved ? ", RTC updated" : rtcPresent ? ", RTC WRITE FAILED" : "");
 }
 
 static uint32_t uptimeS() {
@@ -149,6 +153,47 @@ static uint32_t uptimeS() {
     return secs;
 }
 
+// ------------------------------------------------------------------ settings
+static char cfgJson[2048];
+
+// Pushes cfg into the modules. Limits apply from the next run on.
+static void applySettings() {
+    settings::applyTo(cfg, ctl.config());
+    tzRule = settings::timeZone(cfg);
+}
+
+static void loadSettings() {
+    size_t n = prefs.isKey("cfg") ? prefs.getString("cfg", cfgJson, sizeof(cfgJson)) : 0;
+    if (n) {
+        settings::ImportReport rep;
+        settings::Result r = settings::fromJson(cfg, cfgJson, &rep);
+        if (r != settings::Result::Ok)
+            Serial.printf("settings: stored copy rejected (%s), using defaults\n", settings::resultText(r));
+        else
+            Serial.printf("settings: %u changed from default%s\n", rep.applied,
+                          rep.unknown || rep.outOfRange ? " (some stored keys were skipped, see `set`)" : "");
+    }
+    applySettings();
+}
+
+static bool saveSettings() {
+    if (!settings::toJson(cfg, cfgJson, sizeof(cfgJson), true)) return false;
+    return prefs.putString("cfg", cfgJson) > 0;
+}
+
+// Zone (0-based) a moisture channel sits in, irr::NONE if not assigned.
+static uint8_t soilZoneOf(uint8_t ch) { return cfg.soilZone[ch] > 0 ? (uint8_t)(cfg.soilZone[ch] - 1) : irr::NONE; }
+
+static bool rainSkipActive() { return rainSkip.active(wallClock.utc(), uptimeS()); }
+
+// Keeps the stored rain-skip end in step (set, cancelled, expired, or converted
+// to a real time once the clock is known).
+static void persistRainSkip() {
+    if (rainSkip.untilUtc() == savedRainSkip) return;
+    savedRainSkip = rainSkip.untilUtc();
+    prefs.putUInt("rainskip", savedRainSkip);
+}
+
 // ----------------------------------------------------------- sensors / sim
 #ifdef SIM
 static double simFlowMl[FLOW_COUNT];
@@ -156,7 +201,7 @@ static uint32_t simRate[VALVE_COUNT];  // ml/min when open (0 = simulate a dead 
 static uint32_t simLastMs = 0;
 
 static void simBegin() {
-    for (auto& r : simRate) r = ZONE_NOMINAL_ML_MIN;
+    for (uint8_t z = 0; z < VALVE_COUNT; z++) simRate[z] = (uint32_t)cfg.zone[z].nominalMlMin;
     for (uint8_t i = 0; i < proto::SOIL_CHANNELS; i++) soilPct[i] = 35.0f + 3.0f * i;
 }
 static void simTick() {
@@ -167,7 +212,7 @@ static void simTick() {
         bool open = valves.isOpen(z);
         if (open && zoneFlowSensor[z] < FLOW_COUNT) simFlowMl[zoneFlowSensor[z]] += simRate[z] * (dt / 60000.0);
         for (uint8_t ch = 0; ch < proto::SOIL_CHANNELS; ch++) {
-            if (soilZone[ch] != z) continue;
+            if (soilZoneOf(ch) != z) continue;
             // dries ~2 %/h, wets ~4 %/min while watered
             soilPct[ch] += (open && simRate[z] ? 4.0f : -0.033f) * (dt / 60000.0f);
             soilPct[ch] = constrain(soilPct[ch], 5.0f, 95.0f);
@@ -227,7 +272,7 @@ static float zoneMoisture(uint8_t zone) {
     float sum = 0;
     int n = 0;
     for (uint8_t ch = 0; ch < proto::SOIL_CHANNELS; ch++)
-        if (soilZone[ch] == zone && !isnan(soilPct[ch])) sum += soilPct[ch], n++;
+        if (soilZoneOf(ch) == zone && !isnan(soilPct[ch])) sum += soilPct[ch], n++;
     return n ? sum / n : NAN;
 }
 
@@ -255,7 +300,7 @@ static uint8_t statusFlags() {
     if (wallClock.valid) fl |= proto::ST_CLOCK_VALID;
     if (autoMode) fl |= proto::ST_AUTO;
     if (ctl.leakMask()) fl |= proto::ST_LEAK;
-    if (uptimeS() < rainSkipUntilS) fl |= proto::ST_RAIN_SKIP;
+    if (rainSkipActive()) fl |= proto::ST_RAIN_SKIP;
 #ifdef SIM
     fl |= proto::ST_SIM;
 #endif
@@ -365,7 +410,8 @@ static uint8_t execute(const proto::Cmd& c, uint8_t& detail) {
             prefs.putBool("auto", autoMode);
             return proto::ACK_OK;
         case proto::CMD_RAIN_SKIP:
-            rainSkipUntilS = c.arg ? uptimeS() + c.arg * 3600UL : 0;
+            rainSkip.set(c.arg, wallClock.utc(), uptimeS());
+            persistRainSkip();
             return proto::ACK_OK;
     }
     return proto::ACK_INVALID;
@@ -439,7 +485,7 @@ static void runSchedules() {
         const sched::Program& p = schedule.programs[due[i]];
         float moist = zoneMoisture(p.zone);
         const char* skip = !autoMode                                                 ? "auto is off"
-                           : uptimeS() < rainSkipUntilS                              ? "rain skip"
+                           : rainSkipActive()                                        ? "rain skip"
                            : (p.skipAbovePct && !isnan(moist) && moist >= p.skipAbovePct) ? "soil already wet"
                                                                                      : nullptr;
         if (skip) {
@@ -463,14 +509,20 @@ static const char* stateName(irr::State s) {
 }
 
 static void printStatus() {
-    Serial.printf("\nuptime %us  clock %s (utc %u, tz %+d)  auto %s  radio %s  link tx %u rx %u retries %u failed %u\n",
-                  uptimeS(), wallClock.valid ? "ok" : "NOT SET", wallClock.utc(), wallClock.tzMin, autoMode ? "on" : "off",
+    Serial.printf("\nuptime %us  clock %s (utc %u, tz %+d%s)  auto %s  radio %s  link tx %u rx %u retries %u failed %u\n",
+                  uptimeS(), wallClock.valid ? "ok" : "NOT SET", wallClock.utc(), wallClock.offsetMin(),
+                  !tzRule.dstMin ? "" : timeconv::dstActive(tzRule, wallClock.utc()) ? " summer time" : " standard time",
+                  autoMode ? "on" : "off",
                   radioOk ? "ok" : "MISSING", lora.txCount, lora.rxCount, lora.retries, lora.failed);
     if (wallClock.valid) {
         timeconv::Civil c = timeconv::fromEpoch(wallClock.local());
         Serial.printf("  local time %04u-%02u-%02u %02u:%02u:%02u  ", c.year, c.month, c.day, c.hour, c.minute, c.second);
     } else {
         Serial.print("  local time unknown: schedules are waiting for a time sync  ");
+    }
+    if (rainSkipActive()) {
+        if (rainSkip.untilUtc()) Serial.printf("rain skip for another %.1f h  ", ((int32_t)(rainSkip.untilUtc() - wallClock.utc())) / 3600.0f);
+        else Serial.print("rain skip active  ");
     }
     float boxC;
     if (rtcPresent && rtc.temperature(boxC)) Serial.printf("RTC ok, box %.1f C\n", boxC);
@@ -500,6 +552,64 @@ static void printPrograms() {
         Serial.printf("  prog %u: zone %u at %02u:%02u days 0x%02X  %.1f L / %u s  skip above %u %%\n", i + 1, p.zone + 1,
                       p.startMin / 60, p.startMin % 60, p.days, p.ml / 1000.0f, p.seconds, p.skipAbovePct);
     }
+}
+
+// `set` console command: list, change, export, reset.
+static void printSettings() {
+    static const settings::Settings defaults;
+    Serial.println("settings (* = changed from default; z<n> = zone, s<n> = moisture channel):");
+    for (size_t i = 0; i < settings::keyCount(); i++) {
+        char name[32];
+        int32_t lo, hi;
+        settings::keyName(i, name, sizeof(name));
+        settings::range(i, lo, hi);
+        bool changed = settings::value(cfg, i) != settings::value(defaults, i);
+        Serial.printf("  %c %-20s %8d   (%d..%d)\n", changed ? '*' : ' ', name, settings::value(cfg, i), lo, hi);
+        esp_task_wdt_reset();
+    }
+}
+
+static void handleSet(const char* args) {
+    char key[32] = "", val[16] = "";
+    int n = sscanf(args, "%31s %15s", key, val);
+    if (n <= 0) return printSettings();
+    if (!strcmp(key, "json")) {
+        if (settings::toJson(cfg, cfgJson, sizeof(cfgJson))) Serial.println(cfgJson);
+        return;
+    }
+    if (!strcmp(key, "reset")) {
+        cfg = settings::Settings();
+        applySettings();
+        prefs.remove("cfg");
+        Serial.println("settings back to defaults");
+        return;
+    }
+    int32_t v = 0;
+    if (n == 1) {
+        settings::Result r = settings::get(cfg, key, v);
+        if (r == settings::Result::Ok) Serial.printf("%s = %d\n", key, v);
+        else Serial.printf("%s: %s\n", key, settings::resultText(r));
+        return;
+    }
+    char* end = nullptr;
+    v = (int32_t)strtol(val, &end, 10);
+    if (end == val || *end) {
+        Serial.printf("%s: not a whole number\n", val);
+        return;
+    }
+    settings::Result r = settings::set(cfg, key, v);
+    if (r != settings::Result::Ok) {
+        int32_t lo = 0, hi = 0;
+        char name[32];
+        for (size_t i = 0; settings::keyName(i, name, sizeof(name)); i++)
+            if (!strcmp(name, key)) settings::range(i, lo, hi);
+        if (r == settings::Result::OutOfRange) Serial.printf("%s NOT changed: allowed range is %d..%d\n", key, lo, hi);
+        else Serial.printf("%s NOT changed: %s\n", key, settings::resultText(r));
+        return;
+    }
+    applySettings();
+    Serial.printf("%s = %d%s\n", key, v, saveSettings() ? "" : "  (SAVE FAILED: lost at the next reboot)");
+    statusDue = true;
 }
 
 // Last n records as CSV, readable on site with nothing but a laptop.
@@ -542,6 +652,9 @@ static void help() {
     Serial.println("  prog <n> <zone> <HH:MM> <litres> [days_hex=7F] [skip_above_pct=0]");
     Serial.println("  prog <n> off");
     Serial.println("  log [dump <n> | clear]            data log: state, last n records, erase");
+    Serial.println("  set                               list all settings (limits, periods, timezone)");
+    Serial.println("  set <key> [value]                 show or change one, e.g. set z3.max_run_s 900");
+    Serial.println("  set json | set reset              export as JSON, back to defaults");
 #ifdef SIM
     Serial.println("  sim <zone> <ml_per_min>           simulated flow of a zone (0 = dead zone)");
 #else
@@ -561,11 +674,13 @@ static void handleLine(const char* line) {
     r.zone = (uint8_t)(i1 - 1);
     r.source = SRC_CONSOLE;
 
-    if (!strcmp(cmd, "status")) {
+    if (!strcmp(cmd, "set")) {
+        handleSet(strstr(line, "set") + 3);
+    } else if (!strcmp(cmd, "status")) {
         printStatus();
     } else if (!strcmp(cmd, "sensors")) {
         for (uint8_t ch = 0; ch < proto::SOIL_CHANNELS; ch++)
-            Serial.printf("  soil %2u (zone %u): %7.0f mV  %5.1f %%\n", ch + 1, soilZone[ch] + 1, soilMv[ch], soilPct[ch]);
+            Serial.printf("  soil %2u (zone %d): %7.0f mV  %5.1f %%\n", ch + 1, cfg.soilZone[ch], soilMv[ch], soilPct[ch]);
     } else if (!strcmp(cmd, "progs")) {
         printPrograms();
     } else if (!strcmp(cmd, "water") && zoneOk && n >= 3 && f2 > 0) {
@@ -664,7 +779,7 @@ static void applyValves() {
     for (uint8_t i = 0; i < VALVE_COUNT; i++) {
         bool on = want & (1u << i);
         // ValveBank's own time limit is a second, independent cap on top of the controller's.
-        if (on && !valves.isOpen(i)) valves.open(i, (ZONE_MAX_RUN_S + 60) * 1000UL);
+        if (on && !valves.isOpen(i)) valves.open(i, (uint32_t)(cfg.zone[i].maxRunS + 60) * 1000UL);
         if (!on && valves.isOpen(i)) valves.close(i);
     }
     valves.tick();
@@ -689,6 +804,9 @@ void setup() {
     cmdCounter = prefs.getUInt("counter", 0);
     wallClock.tzMin = prefs.getShort("tz", 0);
     prefs.getBytes("progs", schedule.programs, sizeof(schedule.programs));
+    loadSettings();
+    savedRainSkip = prefs.getUInt("rainskip", 0);
+    rainSkip.restore(savedRainSkip);
     if (ctl.config().masterValve == irr::NONE) valves.setExclusive(true);
 
     savedCursor = prefs.getUInt("logcur", 0);
@@ -759,16 +877,18 @@ void loop() {
 
     runSchedules();
     pollLink();
+    rainSkipActive();  // lets an expired or newly dated skip reach NVS
+    persistRainSkip();
 
     if (now - lastSensors >= 10000 || lastSensors == 0) {
         lastSensors = now ? now : 1;
         readSensors();
     }
-    if (now - lastTelemetry >= TELEMETRY_PERIOD_S * 1000UL) {  // sampled into the log, link or no link
+    if (now - lastTelemetry >= (uint32_t)cfg.telemetryS * 1000UL) {  // sampled into the log, link or no link
         lastTelemetry = now;
         sendTelemetry();
     }
-    if (radioOk && !lora.pending() && (statusDue || now - lastStatus >= STATUS_PERIOD_S * 1000UL)) {
+    if (radioOk && !lora.pending() && (statusDue || now - lastStatus >= (uint32_t)cfg.statusS * 1000UL)) {
         statusDue = false;
         lastStatus = now;
         sendStatus();

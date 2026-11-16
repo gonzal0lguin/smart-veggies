@@ -77,4 +77,26 @@ bool fromRtcRegs(const uint8_t regs[RTC_REGS], uint32_t& epoch) {
     return epoch >= MIN_VALID_EPOCH;
 }
 
+uint32_t ruleTime(const DstRule& r, uint16_t year) {
+    const int32_t first = daysFromCivil(year, r.month, 1);
+    const int32_t next = r.month == 12 ? daysFromCivil(year + 1, 1, 1) : daysFromCivil(year, r.month + 1, 1);
+    const uint8_t firstWd = (uint8_t)((first + 4) % 7);
+    int32_t day = first + (r.weekday + 7 - firstWd) % 7 + (r.week - 1) * 7;
+    while (day >= next) day -= 7;  // "5th" means the last one
+    return (uint32_t)day * 86400UL + r.hour * 3600UL;
+}
+
+bool dstActive(const TimeZone& tz, uint32_t utc) {
+    if (tz.dstMin == 0) return false;
+    const uint16_t year = fromEpoch(utc + (int32_t)tz.stdMin * 60).year;
+    const uint32_t start = ruleTime(tz.start, year) - (int32_t)tz.stdMin * 60;
+    const uint32_t end = ruleTime(tz.end, year) - (int32_t)(tz.stdMin + tz.dstMin) * 60;
+    // Southern hemisphere: summer spans the new year, so the "end" comes first.
+    return start < end ? (utc >= start && utc < end) : (utc >= start || utc < end);
+}
+
+int16_t offsetMinutes(const TimeZone& tz, uint32_t utc) {
+    return (int16_t)(tz.stdMin + (dstActive(tz, utc) ? tz.dstMin : 0));
+}
+
 }  // namespace timeconv

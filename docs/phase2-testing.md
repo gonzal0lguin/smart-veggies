@@ -26,6 +26,12 @@ can change constants used here.
 | `time <epoch>` then `prog 1 1 HH:MM 1` for two minutes ahead | program fires once at that minute | |
 | `auto off`, repeat the program | skipped | |
 | press EN during a run | board resets, no valve output comes back on | |
+| `set` | lists every setting with its allowed range | |
+| `set z1.max_run_s 20` then `run 1 60` | run stops at 20 s (time limit); `set` marks the key with `*` | |
+| `set z1.max_run_s 0`, `set z1.min_ml_min 9000` | both refused (range / inconsistent), value unchanged | |
+| `set telemetry_s 10`, press EN | still 10 s after the reboot; `set reset` restores 60 | |
+| `set tz.std_min 60`, `set dst.minutes 60`, `time 1774745940` | `status`: 01:59 standard time; a minute later 03:00 summer time (EU rule, 29 March 2026) | |
+| `time 1792889940` | 02:59 summer time, a minute later 02:00 standard time (25 October 2026) | |
 
 Zone/sensor numbers in the console start at 1. `help` lists everything.
 
@@ -46,6 +52,7 @@ Zone/sensor numbers in the console start at 1. `help` lists everything.
 | Gateway built with a different `LINK_KEY` | node prints "bad MAC", result bad_auth, nothing waters | |
 | Power-cycle the gateway, send a command | still accepted (counter resync) | |
 | Node unplugged, send a command | result no_answer after the retries | |
+| `{"cmd":"rain_skip","hours":24}`, then press EN on the node | `status` still shows `rain skip for another 23.x h` after the reboot | |
 | Home Assistant | device "Garden node1" appears with soil, zone and button entities | |
 | Garden map `http://<pi>:8080` | beds show live values | |
 
@@ -54,8 +61,10 @@ Zone/sensor numbers in the console start at 1. `help` lists everything.
 Flash `node`. `cal dry` / `cal wet` for the moisture sensors, `k <sensor> <pulses/L>`
 with the value measured in the flow test, then repeat the watering checks of
 step 1 with real water, including closing the tap mid-run (no-flow fault) and
-opening a line end (burst fault). Tune `ZONE_*` limits in `include/config.h`
-to the measured zone flow.
+opening a line end (burst fault). Tune the zone limits to the measured zone
+flow with `set z<n>.nominal_ml_min`, `min_ml_min`, `max_ml_min` (no rebuild
+needed; `set` lists everything), and place the moisture channels with
+`set s<n>.zone <zone>`.
 
 ## Step 4 — DS3231 clock (when the module arrives)
 
@@ -97,12 +106,16 @@ filesystem and takes a few seconds longer. Works with `node-sim` too.
 
 - **Clock**: DS3231 support is written but untested (see Step 4). Without the
   chip, schedules wait after a power cut until the gateway has set the clock.
-- Rain-skip is kept in RAM and lost on reboot.
-- Time zone is a fixed offset in `secrets.h`; no automatic daylight saving.
+- Daylight saving needs the rule entered once on the node (`set tz.std_min`,
+  `set dst.minutes 60`, `dst.start_*` / `dst.end_*`; the default rule is the EU
+  one). Without it the offset is the fixed one from the gateway's `secrets.h`.
+  A program inside the skipped hour does not run that day; one inside the
+  repeated hour runs twice.
+- Settings can only be changed on the serial console; changing them from the
+  server (the reserved CONFIG message) is not written yet.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
-- Zone settings are compile-time constants; the NVS/JSON settings module, the
-  LCD/knob UI, service WiFi, HOA switch inputs and INA219 are not written yet.
+- The LCD/knob UI, service WiFi, HOA switch inputs and INA219 are not written yet.
 - Data log: while catching up after an outage, telemetry on the dashboards lags
   until the queue is empty (status stays live). No SD card support yet.
 - The weather forecast used for decisions is not archived yet.

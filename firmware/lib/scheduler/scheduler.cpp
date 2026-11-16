@@ -21,8 +21,35 @@ bool Scheduler::newDay(uint32_t localEpoch) {
     uint32_t day = localEpoch / 86400;
     if (lastDay_ == 0) lastDay_ = day;
     if (day == lastDay_) return false;
+    // One day back is the clock being set back an hour around midnight: wait
+    // for the date to move on. Further back is a corrected clock: start over.
+    if (day < lastDay_) {
+        if (lastDay_ - day > 1) lastDay_ = day;
+        return false;
+    }
     lastDay_ = day;
     return true;
+}
+
+void RainSkip::set(uint32_t hours, uint32_t utc, uint32_t uptimeS) {
+    untilUtc_ = hours && utc ? utc + hours * 3600UL : 0;
+    untilUptime_ = hours && !utc ? uptimeS + hours * 3600UL : 0;
+}
+
+bool RainSkip::active(uint32_t utc, uint32_t uptimeS) {
+    if (untilUptime_) {
+        if (uptimeS >= untilUptime_) {
+            untilUptime_ = 0;
+        } else if (utc) {
+            untilUtc_ = utc + (untilUptime_ - uptimeS);
+            untilUptime_ = 0;
+        } else {
+            return true;
+        }
+    }
+    if (!untilUtc_) return false;
+    if (utc && utc >= untilUtc_) untilUtc_ = 0;
+    return untilUtc_ != 0;
 }
 
 }  // namespace sched

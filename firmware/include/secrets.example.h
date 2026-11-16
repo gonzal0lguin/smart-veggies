@@ -12,4 +12,4 @@
 #define MQTT_PORT 1883
 #define MQTT_USER "garden"
 #define MQTT_PASS "replace-me"
-#define TZ_OFFSET_MINUTES 0        // local time = UTC + this (no automatic DST yet)
+#define TZ_OFFSET_MINUTES 0        // local time = UTC + this (fixed; for daylight saving set the dst.* rule on the node)

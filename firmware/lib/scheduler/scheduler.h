@@ -32,12 +32,32 @@ class Scheduler {
     // than `catchUpMin` minutes, missed starts are NOT replayed.
     uint8_t due(uint32_t localEpoch, uint8_t* out, uint8_t cap, uint8_t catchUpMin = 2);
 
-    // True once each time the local date changes (for daily counters).
+    // True once each time the local date moves forward (for daily counters).
+    // The hour repeated at the end of daylight saving does not count twice.
     bool newDay(uint32_t localEpoch);
 
    private:
     uint32_t lastMinute_ = 0;  // absolute minute already processed, 0 = none yet
     uint32_t lastDay_ = 0;
+};
+
+// "Rain skip": schedules are suspended for a number of hours. The end is kept
+// as a UTC time so the caller can store it and restore it after a reboot.
+// A skip set before the clock is known runs on uptime and is converted as
+// soon as the time arrives.
+class RainSkip {
+   public:
+    // hours = 0 cancels. utc = 0 while the clock is not set.
+    void set(uint32_t hours, uint32_t utc, uint32_t uptimeS);
+    void restore(uint32_t untilUtc) { untilUtc_ = untilUtc, untilUptime_ = 0; }
+    // With a restored end time and no clock yet the answer is "yes": nothing
+    // is scheduled without a clock anyway, and it is the dry side.
+    bool active(uint32_t utc, uint32_t uptimeS);
+    uint32_t untilUtc() const { return untilUtc_; }  // value to persist, 0 = nothing to keep
+
+   private:
+    uint32_t untilUtc_ = 0;
+    uint32_t untilUptime_ = 0;
 };
 
 }  // namespace sched

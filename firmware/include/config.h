@@ -46,21 +46,15 @@
 // Most opto-isolated relay boards switch ON when the input is pulled LOW.
 #define VALVE_RELAY_ACTIVE_LOW 1
 
-// ------------------------------------------------------------- Zones (defaults)
-// Which zone each moisture channel sits in (used for "skip if already wet").
-#define SOIL_CHANNEL_ZONE {0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5}
+// ------------------------------------------------------------------- Zones
+// Zone limits (max run time/volume, flow thresholds), which zone each moisture
+// channel sits in, reporting periods and the timezone rule are runtime
+// settings: defaults in lib/settings/settings.h, changed with `set` on the
+// node's console and stored in NVS.
 #define SOIL_TEMP_COUNT 2
-#define ZONE_MAX_RUN_S 1800        // hard cap per run
-#define ZONE_MAX_RUN_L 30          // hard cap per run
-#define ZONE_MAX_DAILY_L 120       // hard cap per day
-#define ZONE_NOMINAL_ML_MIN 1000   // expected drip flow per zone; re-measure in Phase 1
-#define ZONE_MIN_ML_MIN 100        // less than this while watering = no-flow fault
-#define ZONE_MAX_ML_MIN 6000       // more than this = burst fault
 
 // ------------------------------------------------------------------- LoRa link
 #define NODE_ADDRESS 0x01
-#define TELEMETRY_PERIOD_S 60
-#define STATUS_PERIOD_S 300
 #define LINK_RETRY_MS 4000         // > air time of frame + ack at the chosen air rate
 #define LINK_ATTEMPTS 4
 

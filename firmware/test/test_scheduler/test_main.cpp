@@ -89,6 +89,55 @@ static void test_new_day() {
     TEST_ASSERT_FALSE(s.newDay(at(MON, 1, 0, 1)));
 }
 
+static void test_new_day_ignores_the_repeated_hour() {
+    Scheduler s;
+    s.newDay(at(MON, 0, 23, 30));
+    TEST_ASSERT_TRUE(s.newDay(at(MON, 1, 0, 0)));     // midnight ...
+    TEST_ASSERT_FALSE(s.newDay(at(MON, 0, 23, 0)));   // ... clock goes back an hour
+    TEST_ASSERT_FALSE(s.newDay(at(MON, 1, 0, 0)));    // same midnight again: counters stay
+    TEST_ASSERT_TRUE(s.newDay(at(MON, 2, 0, 0)));
+    // a clock corrected by days starts a new reference without firing
+    TEST_ASSERT_FALSE(s.newDay(at(MON, -3, 12, 0)));
+    TEST_ASSERT_TRUE(s.newDay(at(MON, -2, 0, 0)));
+}
+
+static void test_rain_skip_with_clock() {
+    RainSkip r;
+    TEST_ASSERT_FALSE(r.active(MON, 10));
+    r.set(24, MON, 10);
+    TEST_ASSERT_EQUAL_UINT32(MON + 86400, r.untilUtc());
+    TEST_ASSERT_TRUE(r.active(MON + 86399, 99999));
+    TEST_ASSERT_FALSE(r.active(MON + 86400, 99999));
+    TEST_ASSERT_EQUAL_UINT32(0, r.untilUtc());  // expired: nothing left to store
+    r.set(24, MON, 10);
+    r.set(0, MON, 10);  // cancel
+    TEST_ASSERT_FALSE(r.active(MON + 1, 11));
+    TEST_ASSERT_EQUAL_UINT32(0, r.untilUtc());
+}
+
+static void test_rain_skip_survives_reboot() {
+    RainSkip before;
+    before.set(12, MON, 500);
+    RainSkip after;  // uptime starts again at 0
+    after.restore(before.untilUtc());
+    TEST_ASSERT_TRUE(after.active(0, 5));  // clock not set yet: stay on the dry side
+    TEST_ASSERT_TRUE(after.active(MON + 3600, 60));
+    TEST_ASSERT_FALSE(after.active(MON + 12 * 3600, 120));
+}
+
+static void test_rain_skip_set_before_the_clock_is_known() {
+    RainSkip r;
+    r.set(2, 0, 100);
+    TEST_ASSERT_EQUAL_UINT32(0, r.untilUtc());
+    TEST_ASSERT_TRUE(r.active(0, 100 + 3600));
+    TEST_ASSERT_TRUE(r.active(MON, 100 + 3600));  // time arrives with one hour left
+    TEST_ASSERT_EQUAL_UINT32(MON + 3600, r.untilUtc());
+    TEST_ASSERT_FALSE(r.active(MON + 3600, 100 + 7200));
+    RainSkip q;
+    q.set(1, 0, 100);
+    TEST_ASSERT_FALSE(q.active(0, 100 + 3600));  // ran out on uptime alone
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_weekday);
@@ -98,5 +147,9 @@ int main(int, char**) {
     RUN_TEST(test_first_call_in_start_minute_fires);
     RUN_TEST(test_disabled_and_multiple);
     RUN_TEST(test_new_day);
+    RUN_TEST(test_new_day_ignores_the_repeated_hour);
+    RUN_TEST(test_rain_skip_with_clock);
+    RUN_TEST(test_rain_skip_survives_reboot);
+    RUN_TEST(test_rain_skip_set_before_the_clock_is_known);
     return UNITY_END();
 }
