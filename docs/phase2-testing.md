@@ -34,6 +34,10 @@ can change constants used here.
 | `time 1792889940` | 02:59 summer time, a minute later 02:00 standard time (25 October 2026) | |
 | `hoa 2 hand` | `zone 2 switch: hand`; flow 1 counts up with no run and no leak alarm; `status` shows `2=hand` | |
 | `hoa 2 auto`, then `hoa 1 off` and `water 1 1` | request refused; `hoa 1 off` during a run stops it at once | |
+| `ui` | the panel's home screen: clock, six zones, today's litres | |
+| `ui click`, `ui click` (Manual run), `ui turn 3`, `ui click` | `zone 1 started` on the screen; the run appears in `status` | |
+| `ui long` on the home screen during a run | valve closes, `all valves closed` | |
+| `ui click`, `ui turn 7`, `ui click`, pick a key, `ui click`, `ui turn -5`, `ui click` | `saved`; `set` shows the new value marked `*` | |
 | `set hand_alarm_min 1`, `hoa 3 hand`, wait | `LEFT IN HAND for 1 min`, repeated every minute until `hoa 3 auto` | |
 
 Zone/sensor numbers in the console start at 1. `help` lists everything.
@@ -146,6 +150,25 @@ Switches: one HAND-OFF-AUTO switch per valve with a second pole for sensing
 | Unplug the INA219 while the node runs | `INA219: NOT ANSWERING`, an `io` event, status `io_fault`; watering still works | |
 | ESP32 held in reset, switch 3 to HAND | valve 3 opens (hand operation needs no firmware) | |
 
+## Step 8 — display and knob (when the parts arrive)
+
+ST7920 128x64 in serial mode (PSB to GND): E → GPIO 18, R/W → 23, RS → 19;
+knob A/B/switch → 26/32/13 (other side to GND). These are the breadboard relay
+pins, so the relays must already be on the expander (Step 6).
+`./scripts/test.sh panel` first, then uncomment `UI_LCD` in `include/config.h`
+and flash `node`.
+
+| Check | Expected | OK? |
+|---|---|---|
+| `panel` test: text | six sharp lines, full width (`0123456789ABCDEFGHIJK` complete) | |
+| `panel` test: knob | one click = one step in the right direction, no jumps when spun; click and long press reported | |
+| Display in direct sun | readable | |
+| `node`: home screen | same content as `ui` on the console, updates as zones change | |
+| Manual run from the knob | starts; long press on the home screen stops it | |
+| Change a setting from the knob | `saved`, survives a reboot | |
+| Leave a menu open for a minute | returns to the home screen | |
+| Watering while the knob is used | flow counting and the link are not disturbed (litres still right) | |
+
 ## Known limitations (deliberate, to do next)
 
 - **Clock**: DS3231 support is written but untested (see Step 4). Without the
@@ -159,7 +182,9 @@ Switches: one HAND-OFF-AUTO switch per valve with a second pole for sensing
   server (the reserved CONFIG message) is not written yet.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
-- The LCD/knob UI and service WiFi are not written yet.
+- Service WiFi is not written yet. The panel menu cannot yet edit programs,
+  calibrate sensors or run a link test (console only). The display driver is
+  compile-checked only; what the screens show is tested on the PC.
 - Valve current: a step that is too low is only reported (the no-flow fault
   stops the run); one that is too high stops everything. Nothing is checked
   while a switch is in HAND. The `flow` and `valves` bring-up tests do not

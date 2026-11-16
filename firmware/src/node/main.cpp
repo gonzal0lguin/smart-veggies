@@ -23,6 +23,7 @@
 #include "hoa.h"
 #include "ina219.h"
 #include "irrigation.h"
+#include "ui.h"
 #include "link.h"
 #include "mcp23017.h"
 #include "mcp_inputs.h"
@@ -36,7 +37,17 @@
 #include "valves.h"
 #include "wire_bus.h"
 
-enum Source : uint8_t { SRC_CONSOLE = 1, SRC_SCHEDULE = 2, SRC_REMOTE = 3 };
+enum Source : uint8_t { SRC_CONSOLE = 1, SRC_SCHEDULE = 2, SRC_REMOTE = 3, SRC_PANEL = 4 };
+
+// The LCD and knob sit on the GPIOs the relays use on the breadboard.
+#if defined(UI_LCD) && !defined(SIM)
+#ifndef VALVE_MCP23017_ADDR
+#error "UI_LCD needs the relays on the expander: define VALVE_MCP23017_ADDR in config.h"
+#endif
+#define PANEL_LCD 1
+#include "lcd.h"
+#include "rotary_encoder.h"
+#endif
 
 // ------------------------------------------------------------------ hardware
 static const uint8_t flowPins[] = FLOW_PINS;
@@ -714,6 +725,139 @@ static void printLog(uint32_t n) {
     }
 }
 
+// ------------------------------------------------------------- on-site panel
+// Everything the knob/display UI (lib/ui) reads or does. The same UI is driven
+// from the console with `ui`, so it works without the display.
+struct PanelHost : ui::Host {
+    void status(ui::Status& s) override {
+        s.clockValid = wallClock.valid;
+        if (wallClock.valid) {
+            timeconv::Civil c = timeconv::fromEpoch(wallClock.local());
+            s.hour = c.hour;
+            s.minute = c.minute;
+        }
+        s.autoMode = autoMode;
+        s.linkOk = radioOk && !outboxStalled;
+        s.leak = ctl.leakMask() != 0;
+        s.ioFault = ioFaults != 0;
+        s.rainSkip = rainSkipActive();
+        s.rainSkipH = 0;
+        if (s.rainSkip && rainSkip.untilUtc() > wallClock.utc()) s.rainSkipH = (uint16_t)((rainSkip.untilUtc() - wallClock.utc() + 3599) / 3600);
+        s.activeZone = ctl.activeZone();
+        s.runMl = ctl.runMl();
+        s.supplyMv = supplyMv;
+    }
+    void zone(uint8_t z, ui::ZoneView& v) override {
+        if (z >= VALVE_COUNT) return;
+        v.state = ctl.state(z);
+        v.open = valves.isOpen(z);
+        v.fault = ctl.fault(z);
+        v.sw = hoaManual & (1u << z) ? ui::SW_HAND : hoaLockout & (1u << z) ? ui::SW_OFF : ui::SW_AUTO;
+        float m = zoneMoisture(z);
+        v.soilPct = isnan(m) ? -1 : (int16_t)lroundf(m);
+        v.todayMl = ctl.dailyMl(z);
+    }
+    irr::Reject runVolume(uint8_t zone, uint32_t ml) override {
+        irr::Request r;
+        r.zone = zone;
+        r.targetMl = ml;
+        r.source = SRC_PANEL;
+        return ml ? ctl.request(r) : irr::Reject::Invalid;
+    }
+    irr::Reject runTime(uint8_t zone, uint16_t seconds) override {
+        irr::Request r;
+        r.zone = zone;
+        r.maxS = seconds;
+        r.source = SRC_PANEL;
+        return seconds ? ctl.request(r) : irr::Reject::Invalid;
+    }
+    void stopAll() override {
+        ctl.stopAll();
+        valves.closeAll();
+    }
+    void clearFaults() override {
+        for (uint8_t z = 0; z < VALVE_COUNT; z++) ctl.clearFault(z);
+    }
+    void setAuto(bool on) override {
+        autoMode = on;
+        prefs.putBool("auto", autoMode);
+        statusDue = true;
+    }
+    void setRainSkip(uint16_t hours) override {
+        rainSkip.set(hours, wallClock.utc(), uptimeS());
+        persistRainSkip();
+        statusDue = true;
+    }
+    settings::Settings& settings() override { return cfg; }
+    bool settingsChanged() override {
+        applySettings();
+        return saveSettings();
+    }
+    uint8_t infoLines(ui::Info page) override {
+        if (page == ui::Info::Diagnostics) return 9;
+        uint8_t n = 0;
+        for (const sched::Program& p : schedule.programs) n += p.enabled ? 1 : 0;
+        return n;
+    }
+    void infoLine(ui::Info page, uint8_t i, char* out, size_t cap) override {
+        if (page == ui::Info::Programs) {
+            for (uint8_t k = 0; k < sched::MAX_PROGRAMS; k++) {
+                const sched::Program& p = schedule.programs[k];
+                if (!p.enabled || i--) continue;
+                if (p.ml) snprintf(out, cap, "%u z%u %02u:%02u %.1f L", k + 1, p.zone + 1, p.startMin / 60, p.startMin % 60, p.ml / 1000.0f);
+                else snprintf(out, cap, "%u z%u %02u:%02u %u s", k + 1, p.zone + 1, p.startMin / 60, p.startMin % 60, p.seconds);
+                return;
+            }
+            return;
+        }
+        switch (i) {
+            case 0: snprintf(out, cap, "firmware %s", FW_VERSION); break;
+            case 1: snprintf(out, cap, "up %u h %u min", uptimeS() / 3600, uptimeS() / 60 % 60); break;
+            case 2: snprintf(out, cap, "radio %s", radioOk ? "ok" : "MISSING"); break;
+            case 3: snprintf(out, cap, "link tx %u rx %u", lora.txCount, lora.rxCount); break;
+            case 4: snprintf(out, cap, "retries %u lost %u", lora.retries, lora.failed); break;
+            case 5: snprintf(out, cap, "log waiting %u", logOk ? datalog.backlog() : 0); break;
+            case 6: snprintf(out, cap, "clock %s rtc %s", wallClock.valid ? "ok" : "NOT SET", rtcPresent ? "ok" : "none"); break;
+            case 7:
+                if (supplyMv) snprintf(out, cap, "supply %.2f V", supplyMv / 1000.0f);
+                else snprintf(out, cap, "supply not measured");
+                break;
+            case 8: snprintf(out, cap, "i/o faults 0x%02X", ioFaults); break;
+        }
+    }
+};
+static PanelHost panelHost;
+static ui::Ui panel(panelHost);
+#ifdef PANEL_LCD
+static Lcd lcd(PIN_LCD_CS, PIN_LCD_RESET, PIN_LCD_BACKLIGHT);
+static RotaryEncoder knob(PIN_KNOB_A, PIN_KNOB_B, PIN_KNOB_SW);
+
+static void pollPanel(uint32_t now) {
+    static uint32_t lastTurn = 0, lastDraw = 0;
+    knob.tick();
+    if (int d = knob.getDelta()) {
+        uint32_t dt = now - lastTurn;
+        lastTurn = now;
+        panel.turn(d, dt < 25 ? 5 : dt < 60 ? 2 : 1);
+    }
+    for (RotaryEncoder::Event e; (e = knob.getEvent()) != RotaryEncoder::Event::None;) {
+        if (e == RotaryEncoder::Event::Click) panel.click();
+        else panel.longPress();
+    }
+    if (now - lastDraw >= 100) {
+        lastDraw = now;
+        lcd.show(panel.render(), panel.backlight());
+    }
+}
+#endif
+
+static void printPanel() {
+    const ui::Frame& f = panel.render();
+    Serial.println("  +---------------------+");
+    for (uint8_t r = 0; r < ui::ROWS; r++) Serial.printf("  |%-21s|%s\n", f.text[r], f.invert & (1u << r) ? " <" : "");
+    Serial.println("  +---------------------+");
+}
+
 static void help() {
     Serial.println("commands (zones and sensors are numbered from 1):");
     Serial.println("  status | sensors | progs");
@@ -729,6 +873,7 @@ static void help() {
     Serial.println("  set                               list all settings (limits, periods, timezone)");
     Serial.println("  set <key> [value]                 show or change one, e.g. set z3.max_run_s 900");
     Serial.println("  set json | set reset              export as JSON, back to defaults");
+    Serial.println("  ui [turn <n> | click | long]      show the panel screen / work the knob from here");
 #ifdef SIM
     Serial.println("  sim <zone> <ml_per_min>           simulated flow of a zone (0 = dead zone)");
     Serial.println("  hoa <zone> auto|hand|off          simulated valve switch");
@@ -749,7 +894,12 @@ static void handleLine(const char* line) {
     r.zone = (uint8_t)(i1 - 1);
     r.source = SRC_CONSOLE;
 
-    if (!strcmp(cmd, "set")) {
+    if (!strcmp(cmd, "ui")) {
+        if (!strcmp(s1, "turn")) panel.turn(atoi(s2));
+        else if (!strcmp(s1, "click")) panel.click();
+        else if (!strcmp(s1, "long")) panel.longPress();
+        printPanel();
+    } else if (!strcmp(cmd, "set")) {
         handleSet(strstr(line, "set") + 3);
     } else if (!strcmp(cmd, "status")) {
         printStatus();
@@ -1019,6 +1169,10 @@ void setup() {
     Serial.println(radioOk ? "E32 radio found" : "E32 radio NOT found: running without link");
     lora.setRetry(LINK_RETRY_MS, LINK_ATTEMPTS);
 
+#ifdef PANEL_LCD
+    lcd.begin();
+    knob.begin();
+#endif
     esp_task_wdt_init(15, true);  // frozen firmware -> reset -> valves.begin() closes everything
     esp_task_wdt_add(nullptr);
     sendEvent(proto::EV_BOOT, proto::NO_ZONE, (uint8_t)esp_reset_reason(), 0, 0);
@@ -1077,6 +1231,10 @@ void loop() {
     }
     pumpOutbox();
 
+    panel.tick(now);
+#ifdef PANEL_LCD
+    pollPanel(now);
+#endif
     if (const char* line = console.poll()) handleLine(line);
     delay(5);
 }

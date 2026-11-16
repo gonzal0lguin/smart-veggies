@@ -69,6 +69,21 @@
 #define INA219_ADDR 0x40
 #define INA219_SHUNT_MILLIOHM 100   // the usual module: 0.1 ohm, 3.2 A full scale
 
+// ------------------------------------------------------- Display and knob
+// 128x64 ST7920 LCD in serial mode (PSB to GND) on the hardware SPI pins, and
+// an EC11 knob. They use the GPIOs the relays have on the breadboard, so the
+// panel needs the relays on the expander (VALVE_MCP23017_ADDR above).
+// Without it the same menus can be driven from the serial console (`ui`).
+// #define UI_LCD 1
+#define PIN_LCD_SCK  18    // ST7920 E      (fixed: hardware SPI clock)
+#define PIN_LCD_MOSI 23    // ST7920 R/W    (fixed: hardware SPI data)
+#define PIN_LCD_CS   19    // ST7920 RS     (chip select, active high)
+#define PIN_LCD_RESET -1   // -1 = RST tied to 5 V
+#define PIN_LCD_BACKLIGHT -1   // -1 = always on; else a pin that switches it (high = lit)
+#define PIN_KNOB_A  26
+#define PIN_KNOB_B  32
+#define PIN_KNOB_SW 13
+
 // ------------------------------------------------------------------- Zones
 // Zone limits (max run time/volume, flow thresholds), which zone each moisture
 // channel sits in, reporting periods and the timezone rule are runtime

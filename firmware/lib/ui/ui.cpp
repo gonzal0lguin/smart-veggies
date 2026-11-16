@@ -1,0 +1,426 @@
+#include "ui.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace ui {
+
+static const char* const MENU[] = {"Manual run", "Stop all", "Schedules", "Rain skip", "Clear faults",
+                                   "Zones",      "Programs", "Settings",  "Diagnostics", "Back"};
+enum MenuItem { M_RUN, M_STOP, M_AUTO, M_RAIN, M_CLEAR, M_ZONES, M_PROGRAMS, M_SETTINGS, M_DIAG, M_BACK, M_COUNT };
+enum RunField { F_ZONE, F_BY, F_AMOUNT, F_START, F_BACK, F_COUNT };
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+const char* rejectText(irr::Reject r) {
+    switch (r) {
+        case irr::Reject::Ok: return "ok";
+        case irr::Reject::BadZone: return "no such zone";
+        case irr::Reject::Disabled: return "zone is disabled";
+        case irr::Reject::Locked: return "zone has a fault";
+        case irr::Reject::QueueFull: return "queue is full";
+        case irr::Reject::Invalid: return "invalid amount";
+        case irr::Reject::DailyLimit: return "daily limit reached";
+        case irr::Reject::LockedOut: return "switch is OFF";
+        case irr::Reject::Leak: return "leak alarm";
+    }
+    return "refused";
+}
+
+static const char* stateWord(const ZoneView& z) {
+    if (z.sw == SW_OFF) return "OFF";
+    if (z.sw == SW_HAND) return "HAND";
+    if (z.fault) return "FLT!";
+    switch (z.state) {
+        case irr::State::Idle: return "idle";
+        case irr::State::Queued: return "wait";
+        case irr::State::Priming: return "prim";
+        case irr::State::Dosing: return "DOSE";
+        case irr::State::Settling: return "setl";
+    }
+    return "?";
+}
+
+// ------------------------------------------------------------------ helpers
+void Ui::put(uint8_t row, const char* fmt, ...) {
+    if (row >= ROWS) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(frame_.text[row], COLS + 1, fmt, ap);
+    va_end(ap);
+}
+
+void Ui::toast(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(toast_, sizeof(toast_), fmt, ap);
+    va_end(ap);
+    toastUntil_ = now_ + TOAST_MS;
+}
+
+void Ui::input() {
+    lastInput_ = now_;
+    started_ = true;
+}
+
+void Ui::go(Screen s) {
+    screen_ = s;
+    cursor_ = 0;
+    editing_ = false;
+}
+
+void Ui::back() {
+    editing_ = false;
+    switch (screen_) {
+        case Screen::Home: break;
+        case Screen::Menu: screen_ = Screen::Home; break;
+        case Screen::SettingEdit:
+            screen_ = Screen::Settings;
+            cursor_ = (int)editKey_;
+            break;
+        default: screen_ = Screen::Menu; break;
+    }
+}
+
+void Ui::tick(uint32_t nowMs) {
+    now_ = nowMs;
+    if (!started_) {
+        started_ = true;
+        lastInput_ = nowMs;
+    }
+    if (screen_ != Screen::Home && now_ - lastInput_ >= IDLE_HOME_MS) {
+        editing_ = false;
+        screen_ = Screen::Home;
+    }
+}
+
+int Ui::listCount() const {
+    if (screen_ == Screen::Menu) return M_COUNT;
+    if (screen_ == Screen::Settings) return (int)settings::keyCount();
+    if (screen_ == Screen::ManualRun) return F_COUNT;
+    return 0;
+}
+
+// Litres are edited in tenths, minutes in whole minutes; both capped by the zone's own limits.
+void Ui::amountLimits(int32_t& lo, int32_t& hi, int32_t& step) const {
+    const settings::Zone& z = host_.settings().zone[runZone_];
+    if (runByTime_) {
+        lo = 1, step = 1;
+        hi = z.maxRunS / 60 < 1 ? 1 : z.maxRunS / 60;
+    } else {
+        lo = 5, step = 5;
+        hi = z.maxRunMl / 100 < 5 ? 5 : z.maxRunMl / 100;
+    }
+}
+
+void Ui::start() {
+    irr::Reject r = runByTime_ ? host_.runTime((uint8_t)runZone_, (uint16_t)(runMinutes_ * 60))
+                               : host_.runVolume((uint8_t)runZone_, (uint32_t)runLitresX10_ * 100);
+    if (r == irr::Reject::Ok) {
+        toast("zone %d started", runZone_ + 1);
+        screen_ = Screen::Home;
+    } else {
+        toast("%s", rejectText(r));
+    }
+}
+
+// -------------------------------------------------------------------- input
+void Ui::turn(int detents, int accel) {
+    input();
+    if (!detents) return;
+    if (accel < 1) accel = 1;
+    switch (screen_) {
+        case Screen::Home: break;
+        case Screen::Menu:
+            menuCursor_ = clampi(menuCursor_ + detents, 0, M_COUNT - 1);
+            break;
+        case Screen::ManualRun:
+            if (!editing_) {
+                cursor_ = clampi(cursor_ + detents, 0, F_COUNT - 1);
+            } else if (cursor_ == F_ZONE) {
+                runZone_ = clampi(runZone_ + detents, 0, settings::ZONES - 1);
+            } else if (cursor_ == F_BY) {
+                runByTime_ = detents > 0;
+            } else if (cursor_ == F_AMOUNT) {
+                int32_t lo, hi, step;
+                amountLimits(lo, hi, step);
+                int32_t& v = runByTime_ ? runMinutes_ : runLitresX10_;
+                v = clampi(v + detents * step * accel, lo, hi);
+            }
+            break;
+        case Screen::RainSkip: rainHours_ = clampi(rainHours_ + detents * 6, 0, 168); break;
+        case Screen::Zones: cursor_ = clampi(cursor_ + detents, 0, settings::ZONES - 1); break;
+        case Screen::Programs:
+        case Screen::Diagnostics: {
+            int lines = host_.infoLines(screen_ == Screen::Programs ? Info::Programs : Info::Diagnostics);
+            int max = lines > ROWS - 1 ? lines - (ROWS - 1) : 0;
+            cursor_ = clampi(cursor_ + detents, 0, max);
+            break;
+        }
+        case Screen::Settings: cursor_ = clampi(cursor_ + detents * accel, 0, (int)settings::keyCount() - 1); break;
+        case Screen::SettingEdit: {
+            int32_t lo, hi;
+            settings::range(editKey_, lo, hi);
+            int64_t span = (int64_t)hi - lo;
+            int32_t step = span <= 200 ? 1 : span <= 5000 ? 10 : span <= 100000 ? 100 : 1000;
+            if (accel == 1 && step > 1) step /= 10;  // slow turns give the fine step
+            int64_t v = (int64_t)editValue_ + (int64_t)detents * step * accel;
+            editValue_ = (int32_t)(v < lo ? lo : v > hi ? hi : v);
+            break;
+        }
+    }
+}
+
+void Ui::click() {
+    input();
+    switch (screen_) {
+        case Screen::Home:
+            screen_ = Screen::Menu;
+            menuCursor_ = 0;
+            break;
+        case Screen::Menu:
+            switch (menuCursor_) {
+                case M_RUN: {
+                    go(Screen::ManualRun);
+                    int32_t lo, hi, step;
+                    amountLimits(lo, hi, step);
+                    int32_t& v = runByTime_ ? runMinutes_ : runLitresX10_;
+                    v = clampi(v, lo, hi);
+                    break;
+                }
+                case M_STOP:
+                    host_.stopAll();
+                    toast("all valves closed");
+                    screen_ = Screen::Home;
+                    break;
+                case M_AUTO: {
+                    Status s;
+                    host_.status(s);
+                    host_.setAuto(!s.autoMode);
+                    break;
+                }
+                case M_RAIN: go(Screen::RainSkip); break;
+                case M_CLEAR:
+                    host_.clearFaults();
+                    toast("faults cleared");
+                    break;
+                case M_ZONES: go(Screen::Zones); break;
+                case M_PROGRAMS: go(Screen::Programs); break;
+                case M_SETTINGS: go(Screen::Settings); break;
+                case M_DIAG: go(Screen::Diagnostics); break;
+                default: back(); break;
+            }
+            break;
+        case Screen::ManualRun:
+            if (cursor_ == F_START) start();
+            else if (cursor_ == F_BACK) back();
+            else {
+                editing_ = !editing_;
+                if (!editing_) {  // zone or mode changed: keep the amount inside the new limits
+                    int32_t lo, hi, step;
+                    amountLimits(lo, hi, step);
+                    int32_t& v = runByTime_ ? runMinutes_ : runLitresX10_;
+                    v = clampi(v, lo, hi);
+                }
+            }
+            break;
+        case Screen::RainSkip:
+            host_.setRainSkip((uint16_t)rainHours_);
+            if (rainHours_) toast("no schedules for %ld h", (long)rainHours_);
+            else toast("rain skip cancelled");
+            screen_ = Screen::Home;
+            break;
+        case Screen::Settings:
+            editKey_ = (size_t)cursor_;
+            editValue_ = settings::value(host_.settings(), editKey_);
+            screen_ = Screen::SettingEdit;
+            break;
+        case Screen::SettingEdit: {
+            char name[32];
+            settings::keyName(editKey_, name, sizeof(name));
+            settings::Result r = settings::set(host_.settings(), name, editValue_);
+            if (r != settings::Result::Ok) {
+                toast("%s", r == settings::Result::Inconsistent ? "clashes with others" : settings::resultText(r));
+            } else {
+                toast(host_.settingsChanged() ? "saved" : "NOT STORED");
+                back();
+            }
+            break;
+        }
+        default: back(); break;
+    }
+}
+
+void Ui::longPress() {
+    input();
+    if (screen_ == Screen::Home) {
+        host_.stopAll();
+        toast("all valves closed");
+    } else if (screen_ == Screen::ManualRun && editing_) {
+        editing_ = false;
+    } else {
+        back();
+    }
+}
+
+// ------------------------------------------------------------------- render
+void Ui::listItem(int i, char* out, size_t cap) {
+    if (screen_ == Screen::Menu) {
+        if (i == M_AUTO) {
+            Status s;
+            host_.status(s);
+            snprintf(out, cap, "Schedules: %s", s.autoMode ? "on" : "OFF");
+        } else {
+            snprintf(out, cap, "%s", MENU[i]);
+        }
+    } else if (screen_ == Screen::Settings) {
+        char name[32], val[14];
+        settings::keyName((size_t)i, name, sizeof(name));
+        int vl = snprintf(val, sizeof(val), "%ld", (long)settings::value(host_.settings(), (size_t)i));
+        int room = COLS - 1 - vl;  // name is cut rather than the value
+        snprintf(out, cap, "%-*.*s %s", room, room, name, val);
+    }
+}
+
+void Ui::list(const char* title, int count, int cursor) {
+    put(0, "%s", title);
+    int top = clampi(cursor - 2, 0, count > ROWS - 1 ? count - (ROWS - 1) : 0);
+    for (int r = 1; r < ROWS; r++) {
+        int i = top + r - 1;
+        if (i >= count) break;
+        char item[40];
+        listItem(i, item, sizeof(item));
+        put((uint8_t)r, "%s", item);
+        if (i == cursor) frame_.invert |= (uint8_t)(1u << r);
+    }
+}
+
+void Ui::renderHome() {
+    Status s;
+    host_.status(s);
+    char clock[6] = "--:--";
+    if (s.clockValid) snprintf(clock, sizeof(clock), "%02u:%02u", s.hour % 24u, s.minute % 60u);
+    put(0, "%s  %-6s %s", clock, s.autoMode ? "auto" : "MANUAL", s.linkOk ? "link ok" : "NO LINK");
+
+    uint32_t today = 0;
+    bool anyFault = false, anyHand = false;
+    for (uint8_t z = 0; z < settings::ZONES; z += 2) {
+        char cell[2][24];
+        for (uint8_t k = 0; k < 2; k++) {
+            ZoneView v;
+            host_.zone((uint8_t)(z + k), v);
+            today += v.todayMl;
+            anyFault |= v.fault != 0;
+            anyHand |= v.sw == SW_HAND;
+            char soil[12] = " --";
+            if (v.soilPct >= 0) snprintf(soil, sizeof(soil), "%2d%%", v.soilPct > 99 ? 99 : v.soilPct);
+            snprintf(cell[k], sizeof(cell[k]), "%u %-4s %s", (unsigned)(z + k + 1), stateWord(v), soil);
+        }
+        put((uint8_t)(1 + z / 2), "%-10s %s", cell[0], cell[1]);
+    }
+
+    if (s.activeZone != irr::NONE) put(4, "zone %u: %.1f L so far", s.activeZone + 1u, s.runMl / 1000.0);
+    else put(4, "today %.1f L", today / 1000.0);
+
+    if (s.leak) put(5, "LEAK: water flowing!");
+    else if (s.ioFault) put(5, "I/O CHIP FAULT");
+    else if (anyFault) put(5, "FAULT: see Zones");
+    else if (anyHand) put(5, "valve switch in HAND");
+    else if (s.rainSkip && s.rainSkipH) put(5, "rain skip %u h left", s.rainSkipH);
+    else if (s.rainSkip) put(5, "rain skip active");
+    else if (s.supplyMv) put(5, "supply %.1f V", s.supplyMv / 1000.0);
+}
+
+void Ui::renderManual() {
+    put(0, "Manual run");
+    for (int f = 0; f < F_COUNT; f++) {
+        const bool ed = editing_ && f == cursor_;
+        const char* a = ed ? "<" : "";
+        const char* b = ed ? ">" : "";
+        switch (f) {
+            case F_ZONE: put(1, "Zone     %s%d%s", a, runZone_ + 1, b); break;
+            case F_BY: put(2, "By       %s%s%s", a, runByTime_ ? "minutes" : "litres", b); break;
+            case F_AMOUNT:
+                if (runByTime_) put(3, "Amount   %s%ld min%s", a, (long)runMinutes_, b);
+                else put(3, "Amount   %s%ld.%ld L%s", a, (long)(runLitresX10_ / 10), (long)(runLitresX10_ % 10), b);
+                break;
+            case F_START: put(4, "START"); break;
+            case F_BACK: put(5, "Back"); break;
+        }
+    }
+    frame_.invert |= (uint8_t)(1u << (cursor_ + 1));
+}
+
+void Ui::renderZone() {
+    ZoneView v;
+    host_.zone((uint8_t)cursor_, v);
+    static const char* const st[] = {"idle", "queued", "priming", "dosing", "settling"};
+    static const char* const sw[] = {"auto", "HAND", "OFF"};
+    put(0, "Zone %d of %d", cursor_ + 1, (int)settings::ZONES);
+    put(1, "state  %s", (uint8_t)v.state < 5 ? st[(uint8_t)v.state] : "?");
+    put(2, "valve  %s  sw %s", v.open ? "OPEN" : "shut", v.sw < 3 ? sw[v.sw] : "?");
+    if (v.soilPct >= 0) put(3, "soil   %d %%", v.soilPct);
+    else put(3, "soil   no sensor");
+    put(4, "today  %.1f L", v.todayMl / 1000.0);
+    if (v.fault & irr::FAULT_BURST) put(5, "FAULT: flow too high");
+    else if (v.fault & irr::FAULT_NO_FLOW) put(5, "FAULT: no flow");
+    else if (v.fault) put(5, "FAULT 0x%02X", v.fault);
+    else put(5, "turn=zone click=back");
+}
+
+void Ui::renderInfo(Info page, const char* title) {
+    put(0, "%s", title);
+    int lines = host_.infoLines(page);
+    if (!lines) put(2, "(nothing)");
+    for (int r = 1; r < ROWS; r++) {
+        int i = cursor_ + r - 1;
+        if (i >= lines) break;
+        char line[48];
+        line[0] = 0;
+        host_.infoLine(page, (uint8_t)i, line, sizeof(line));
+        put((uint8_t)r, "%s", line);
+    }
+}
+
+void Ui::renderSettingEdit() {
+    char name[32];
+    int32_t lo, hi;
+    settings::keyName(editKey_, name, sizeof(name));
+    settings::range(editKey_, lo, hi);
+    put(0, "%s", name);
+    put(2, "value  <%ld>", (long)editValue_);
+    put(3, "was    %ld", (long)settings::value(host_.settings(), editKey_));
+    put(4, "range  %ld..%ld", (long)lo, (long)hi);
+    put(5, "click=save hold=back");
+}
+
+const Frame& Ui::render() {
+    memset(&frame_, 0, sizeof(frame_));
+    switch (screen_) {
+        case Screen::Home: renderHome(); break;
+        case Screen::Menu: list("Menu", M_COUNT, menuCursor_); break;
+        case Screen::ManualRun: renderManual(); break;
+        case Screen::RainSkip:
+            put(0, "Rain skip");
+            put(2, "no schedules for");
+            put(3, "  <%ld> hours", (long)rainHours_);
+            if (!rainHours_) put(4, "  (0 = cancel skip)");
+            put(5, "click=set hold=back");
+            break;
+        case Screen::Zones: renderZone(); break;
+        case Screen::Programs: renderInfo(Info::Programs, "Programs"); break;
+        case Screen::Diagnostics: renderInfo(Info::Diagnostics, "Diagnostics"); break;
+        case Screen::Settings: list("Settings", (int)settings::keyCount(), cursor_); break;
+        case Screen::SettingEdit: renderSettingEdit(); break;
+    }
+    if (toast_[0] && (int32_t)(toastUntil_ - now_) > 0) {
+        put(ROWS - 1, "%s", toast_);
+        frame_.invert &= (uint8_t)~(1u << (ROWS - 1));
+    } else {
+        toast_[0] = 0;
+    }
+    return frame_;
+}
+
+}  // namespace ui

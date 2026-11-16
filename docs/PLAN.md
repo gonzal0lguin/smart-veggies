@@ -31,7 +31,8 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Settings from the server (CONFIG message) · calibration reported once per boot | todo | needs protocol + gateway + server changes |
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
-| 3 | LCD + knob UI, service WiFi + OTA | **todo — next** | display choice in 4.5 |
+| 3 | LCD + knob UI | done, bench | `lib/ui` (screens and menus, host-tested), `lib/display` (ST7920), `lib/rotary_encoder`; off by default (`UI_LCD`, needs the relays on the expander); the same menus work from the console with `ui`; phase2-testing steps 1 and 8. Not in the menu yet: editing programs, sensor calibration, link test |
+| 3 | Service WiFi + OTA | **todo — next** | section 4.5 |
 | 3 | Forecast and recommendations published to MQTT so they are archived | done (smoke-tested with a canned forecast; live Open-Meteo request never run) | `garden/brain/forecast`; `weather.csv`, `recommendations.csv` from the export |
 | 4 | Core + IO-1 schematics and layout (KiCad), enclosure | todo | after the Phase 1 results; includes the microSD socket (12.2) |
 | 4 | SD card archive on the node | todo | section 12.2 |
@@ -42,14 +43,13 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:**
-LCD/knob UI → service WiFi/OTA → settings over the link (CONFIG) → KiCad.
+**Next for a software session, in order:** service WiFi/OTA → settings over the link (CONFIG) → KiCad.
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 109 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 121 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py
