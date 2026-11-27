@@ -73,6 +73,31 @@ flow with `set z<n>.nominal_ml_min`, `min_ml_min`, `max_ml_min` (no rebuild
 needed; `set` lists everything), and place the moisture channels with
 `set s<n>.zone <zone>`.
 
+### Step 2b — settings from the server (same two boards)
+
+Publish on `garden/node1/cmd` (e.g. `mosquitto_pub -t garden/node1/cmd -m '...'`)
+and watch `mosquitto_sub -v -t 'garden/node1/#'`:
+
+1. `{"cmd":"get","key":"telemetry_s","id":"g1"}` → `cmd/result` ok, and
+   `garden/node1/config/telemetry_s` = `60` (retained).
+2. `{"cmd":"set","key":"z1.max_run_s","value":900,"id":"s1"}` → ok;
+   `config/z1.max_run_s` = `900`; the node console shows `remote set ...` and
+   `set z1.max_run_s` shows 900 after a reset.
+3. `{"cmd":"set","key":"z1.max_run_s","value":5,"id":"s2"}` → `ok:false`,
+   detail `out_of_range`; the retained value stays 900.
+4. `{"cmd":"get","key":"no.such","id":"g2"}` → detail `unknown_key`, no
+   config topic.
+5. A setting that clashes with others (e.g. `z1.max_run_ml` below
+   `prime_ml`) → detail `inconsistent`, nothing changes.
+6. Power the node off, send a `set`: `no_answer` after the retries; power on,
+   send it again: ok.
+
+| Check | Result |
+|---|---|
+| get / set / retained value | |
+| out of range, unknown key, clash refused | |
+| survives node reset | |
+
 ## Step 4 — DS3231 clock (when the module arrives)
 
 Wire it to I2C (SDA 21, SCL 22, 3.3 V), coin cell fitted, flash `node`.
@@ -215,9 +240,9 @@ Works on `node-sim`, so it can be tried before any other hardware arrives.
   one). Without it the offset is the fixed one from the gateway's `secrets.h`.
   A program inside the skipped hour does not run that day; one inside the
   repeated hour runs twice.
-- Settings from the server (`{"cmd":"set","key":...,"value":...}` on
-  `garden/node1/cmd`) are written and compile, but have no test step here yet
-  and have never run between two boards.
+- Settings from the server (Step 2b) have only run against the fake node in
+  the smoke test, never between two boards. One key per command; garden-brain
+  does not send settings on its own.
 - Radio collisions (node telemetry vs. a command) are only handled by retrying.
   `LINK_RETRY_MS` must be set from the air rate chosen in the range test.
 - Service WiFi (Step 9) is compile-checked only; only its time-out logic is

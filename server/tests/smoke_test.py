@@ -118,6 +118,19 @@ def main():
         r = wait_for("bad zone answered", lambda tp, d: tp == f"{BASE}/cmd/result" and d.get("id") == "smoke-2")
         check("bad zone refused", r.get("ok") is False)
 
+        # Settings by name: the answer, then the value now in force on .../config/<key> (retained).
+        client.publish(f"{BASE}/cmd", json.dumps({"cmd": "set", "key": "z2.max_run_s", "value": 900, "id": "smoke-3"}), qos=1)
+        r = wait_for("setting change answered", lambda tp, d: tp == f"{BASE}/cmd/result" and d.get("id") == "smoke-3")
+        check("setting changed", r.get("ok") is True)
+        v = wait_for("setting value reported", lambda tp, d: tp == f"{BASE}/config/z2.max_run_s")
+        check("reported value is the new one", v == 900)
+        client.publish(f"{BASE}/cmd", json.dumps({"cmd": "set", "key": "z2.max_run_s", "value": 5, "id": "smoke-4"}), qos=1)
+        r = wait_for("out-of-range setting answered", lambda tp, d: tp == f"{BASE}/cmd/result" and d.get("id") == "smoke-4")
+        check("out-of-range value refused", r.get("ok") is False and r.get("detail") == "out_of_range")
+        client.publish(f"{BASE}/cmd", json.dumps({"cmd": "get", "key": "no.such_key", "id": "smoke-5"}), qos=1)
+        r = wait_for("unknown key answered", lambda tp, d: tp == f"{BASE}/cmd/result" and d.get("id") == "smoke-5")
+        check("unknown key refused", r.get("ok") is False and r.get("detail") == "unknown_key")
+
         wait_for("telemetry after the run", lambda tp, d: tp == f"{BASE}/telemetry" and d["today_l"][1] > 0, timeout=20)
 
         # History caught up after an outage: stored, but never shown as the current value.

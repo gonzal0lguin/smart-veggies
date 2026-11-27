@@ -49,6 +49,9 @@ python3 garden-brain/brain.py --demo          # map with fake data, no broker (n
 pip install paho-mqtt
 python3 tools/fake_node.py --user garden --password '<...>' --fast   # pretend node + gateway
 mosquitto_pub -u garden -P '<...>' -t garden/node1/cmd -m '{"cmd":"water","zone":1,"litres":2}'
+# node settings by name (same keys as `set` on the node console); the value in
+# force is published, retained, on garden/node1/config/<key>
+mosquitto_pub -u garden -P '<...>' -t garden/node1/cmd -m '{"cmd":"set","key":"z1.max_run_s","value":900}'
 ```
 
 ## Remote access and backups

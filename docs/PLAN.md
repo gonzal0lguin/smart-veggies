@@ -9,7 +9,7 @@ be checked against the actual part / datasheet / site before we commit.
 ## Where we are — resume here
 
 This section is the hand-over between work sessions: read it first, update it last.
-*Last updated 2026-11-16, branch `dev`.*
+*Last updated 2026-11-27, branch `dev`.*
 
 State words: **done** = written and checked as far as possible without hardware
 (compiles, unit tests / smoke test pass) · **bench** = needs the hardware checklist ·
@@ -28,7 +28,7 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Raw archive + dataset export on the server | done | `garden-brain` `Archive`, `server/tools/export_dataset.py` |
 | 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
 | 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
-| 3 | Settings from the server (CONFIG message) | done, bench | `MSG_CONFIG` / `MSG_CONFIG_VALUE` in `lib/protocol`; on `garden/node1/cmd`: `{"cmd":"set","key":"z1.max_run_s","value":900}` or `{"cmd":"get","key":...}`; the node reports the value in force, published retained on `garden/node1/config/<key>`. Never run on hardware; not in the fake node or the smoke test; no phase2-testing step yet |
+| 3 | Settings from the server (CONFIG message) | done, bench | `MSG_CONFIG` / `MSG_CONFIG_VALUE` in `lib/protocol`; on `garden/node1/cmd`: `{"cmd":"set","key":"z1.max_run_s","value":900}` or `{"cmd":"get","key":...}`; the node reports the value in force, published retained on `garden/node1/config/<key>`. fake node + smoke test cover it; phase2-testing step 2b (never run on hardware) |
 | 3 | Calibration reported once per boot | **todo — next** | can use `MSG_CONFIG_VALUE` |
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
@@ -44,7 +44,7 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** phase2-testing step + fake-node support for `set`/`get`, calibration reported at boot → programs on the service page and in the panel menu → KiCad.
+**Next for a software session, in order:** calibration reported at boot → programs on the service page and in the panel menu → KiCad.
 
 **Before and after any change:**
 

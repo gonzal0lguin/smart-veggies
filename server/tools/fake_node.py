@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fake field node + gateway on MQTT, for developing the server side with no
 hardware. Publishes the same topics and JSON as the real gateway and answers
-commands (water / run / stop / clear / auto / rain_skip).
+commands (water / run / stop / clear / auto / rain_skip / set / get).
 
     pip install paho-mqtt
     python3 tools/fake_node.py --host localhost --user garden --password ... [--fast]
@@ -19,8 +19,15 @@ BASE = "garden/node1"
 ZONES, FLOW_LPM = 6, 1.0
 
 
+# A few of the node's settings (lib/settings): name -> [value, lo, hi]. Enough
+# to exercise {"cmd":"set"/"get"}; the real node has the full table.
+SETTINGS = {"telemetry_s": [60, 10, 3600], "status_s": [300, 30, 3600],
+            **{f"z{z}.max_run_s": [1800, 10, 7200] for z in range(1, ZONES + 1)}}
+
+
 class Node:
     def __init__(self):
+        self.settings = {k: list(v) for k, v in SETTINGS.items()}
         self.soil = [random.uniform(30, 60) for _ in range(10)]
         self.today = [0.0] * ZONES
         self.queue = []            # [zone, target_l, max_s]
@@ -92,6 +99,19 @@ class Node:
             self.auto = bool(d.get("on", True))
         elif cmd == "rain_skip":
             self.rain_skip_until = time.time() + 3600 * float(d.get("hours", 0))
+        elif cmd in ("set", "get"):
+            key, value = d.get("key"), d.get("value")
+            if not isinstance(key, str) or not key:
+                return False, "invalid", "key"
+            if cmd == "set" and not isinstance(value, int):
+                return False, "invalid", "value"
+            if key not in self.settings:
+                return False, "invalid", "unknown_key"
+            entry = self.settings[key]
+            if cmd == "set":
+                if not entry[1] <= value <= entry[2]:
+                    return False, "invalid", "out_of_range"
+                entry[0] = value
         elif cmd != "clear":
             return False, "invalid", "cmd"
         return True, "ok", None
@@ -124,6 +144,9 @@ def main():
         if detail:
             out["detail"] = detail
         c.publish(f"{BASE}/cmd/result", json.dumps(out))
+        key = d.get("key")
+        if d.get("cmd") in ("set", "get") and key in node.settings:  # like the gateway: value now in force, retained
+            c.publish(f"{BASE}/config/{key}", str(node.settings[key][0]), retain=True)
         c.publish(f"{BASE}/status", json.dumps(node.status()), retain=True)
         print("cmd", d, "->", out, flush=True)
 
