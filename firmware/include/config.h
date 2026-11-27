@@ -110,6 +110,21 @@
 #define SOIL_NO_FALLBACK_ADC 1
 #endif
 
+// Build with -DBOARD_IO1_V01 for the IO-1 board draft (hardware/io1): relays
+// on the MCP23017 at 0x20 through a ULN2803A, which switches them on with a
+// HIGH (its inputs are pulled low inside, so they stay off through reset),
+// and the HAND-OFF-AUTO positions on a second MCP23017 at 0x21.
+#ifdef BOARD_IO1_V01
+#undef VALVE_RELAY_ACTIVE_LOW
+#define VALVE_RELAY_ACTIVE_LOW 0
+#ifndef VALVE_MCP23017_ADDR
+#define VALVE_MCP23017_ADDR 0x20
+#endif
+#ifndef HOA_MCP23017_ADDR
+#define HOA_MCP23017_ADDR 0x21
+#endif
+#endif
+
 // ------------------------------------------------------------------- Zones
 // Zone limits (max run time/volume, flow thresholds), which zone each moisture
 // channel sits in, reporting periods and the timezone rule are runtime
