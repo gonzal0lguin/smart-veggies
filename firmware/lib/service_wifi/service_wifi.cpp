@@ -55,6 +55,11 @@ static const char PAGE_BODY[] PROGMEM = R"HTML(
 <section><h2>Settings</h2><textarea id="cfg" spellcheck="false"></textarea>
 <button onclick="save()">Save settings</button><button onclick="cfg()">Reload</button>
 <p class="small">One JSON object. Only the keys present are changed; values outside their range are skipped.</p></section>
+<section><h2>Watering programs</h2><textarea id="prg" spellcheck="false"></textarea>
+<button onclick="psave()">Save programs</button><button onclick="prg()">Reload</button>
+<p class="small">One per line: <code>n: zone HH:MM litres [days] [skip %]</code> or <code>n: off</code>.
+Days are hex, bit 0 = Sunday (7F = every day, 3E = Monday to Friday). Skip: do not water when the
+zone's soil moisture is at or above this. Nothing is saved if a line is wrong.</p></section>
 <section><h2>Firmware update</h2>
 <input type="file" id="fw" accept=".bin"><br><button class="danger" onclick="up()">Upload and restart</button>
 <p class="small">File: <code>.pio/build/node/firmware.bin</code>. Watering is stopped during the upload.
@@ -66,13 +71,15 @@ const post=(u,b)=>fetch(u,{method:'POST',body:b}).then(r=>r.text()).then(t=>(msg
 const st=()=>fetch('/status.txt').then(r=>r.text()).then(t=>$('st').textContent=t);
 const cfg=()=>fetch('/settings.json').then(r=>r.text()).then(t=>$('cfg').value=t.replace(/,"/g,',\n"'));
 const save=()=>post('/settings',$('cfg').value).then(cfg);
+const prg=()=>fetch('/programs.txt').then(r=>r.text()).then(t=>$('prg').value=t);
+const psave=()=>post('/programs',$('prg').value).then(prg);
 function up(){const f=$('fw').files[0];if(!f)return msg('choose a firmware file first');
  if(!confirm('Upload '+f.name+' and restart the node?'))return;
  const d=new FormData();d.append('firmware',f);const x=new XMLHttpRequest();
  x.upload.onprogress=e=>msg('uploading '+Math.round(100*e.loaded/e.total)+' %');
  x.onload=()=>msg(x.responseText);x.onerror=()=>msg('upload interrupted');
  x.open('POST','/update');x.send(d);}
-st();cfg();setInterval(st,5000);
+st();cfg();prg();setInterval(st,5000);
 </script></body></html>
 )HTML";
 
@@ -156,6 +163,22 @@ void ServiceWifi::routes() {
         String body = err ? String("NOT saved: ") + err : String("settings saved");
         if (note[0]) body += String(" (") + note + ")";
         server_.send(err ? 400 : 200, "text/plain", body);
+    });
+    server_.on("/programs.txt", HTTP_GET, [this]() {
+        window_.touch(now_);
+        server_.setContentLength(CONTENT_LENGTH_UNKNOWN);
+        server_.send(200, "text/plain", "");
+        {
+            ChunkPrint out(server_, host_);
+            host_.programsText(out);
+        }
+        server_.sendContent("");
+    });
+    server_.on("/programs", HTTP_POST, [this]() {
+        window_.touch(now_);
+        char err[96] = "";
+        const char* why = host_.importPrograms(server_.arg("plain").c_str(), err, sizeof(err));
+        server_.send(why ? 400 : 200, "text/plain", why ? String("NOT saved: ") + why : String("programs saved"));
     });
     server_.on("/log.csv", HTTP_GET, [this]() {
         window_.touch(now_);

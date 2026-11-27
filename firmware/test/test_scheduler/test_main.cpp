@@ -1,3 +1,4 @@
+#include <string.h>
 // Host unit tests: watering programs.  pio test -e native
 #include <unity.h>
 
@@ -138,6 +139,67 @@ static void test_rain_skip_set_before_the_clock_is_known() {
     TEST_ASSERT_FALSE(q.active(0, 100 + 3600));  // ran out on uptime alone
 }
 
+
+static void test_program_text_round_trip() {
+    sched::Program p;
+    TEST_ASSERT_NULL(sched::parseProgram("2 06:30 2.5 3E 60", 6, p));
+    TEST_ASSERT_EQUAL(1, p.enabled);
+    TEST_ASSERT_EQUAL(1, p.zone);
+    TEST_ASSERT_EQUAL(390, p.startMin);
+    TEST_ASSERT_EQUAL(2500, p.ml);
+    TEST_ASSERT_EQUAL_HEX8(0x3E, p.days);
+    TEST_ASSERT_EQUAL(60, p.skipAbovePct);
+    char buf[40];
+    sched::formatProgram(p, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("2 06:30 2.500 3E 60", buf);
+    sched::Program q;
+    TEST_ASSERT_NULL(sched::parseProgram(buf, 6, q));
+    TEST_ASSERT_EQUAL_MEMORY(&p, &q, sizeof(p));
+    TEST_ASSERT_NULL(sched::parseProgram("1 7:05 0.3", 6, q));  // days and skip optional
+    TEST_ASSERT_EQUAL_HEX8(sched::EVERY_DAY, q.days);
+    TEST_ASSERT_EQUAL(300, q.ml);
+    TEST_ASSERT_NULL(sched::parseProgram(" off", 6, q));
+    TEST_ASSERT_EQUAL(0, q.enabled);
+    sched::formatProgram(q, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("off", buf);
+}
+
+static void test_program_text_rejects_bad_input() {
+    sched::Program p;
+    p.zone = 5;
+    const char* bad[] = {"", "2 06:30", "7 06:30 1", "0 06:30 1", "1 24:00 1", "1 06:60 1", "1 0630 1", "1 06:30 0",
+                         "1 06:30 -1", "1 06:30 1 80", "1 06:30 1 00", "1 06:30 1 7Z", "1 06:30 1 7F 101",
+                         "1 06:30 1 7F 50 x", "offset"};
+    for (const char* t : bad) {
+        TEST_ASSERT_NOT_NULL_MESSAGE(sched::parseProgram(t, 6, p), t);
+        TEST_ASSERT_EQUAL(5, p.zone);  // untouched
+    }
+}
+
+
+static void test_programs_text_all_or_nothing() {
+    sched::Program progs[sched::MAX_PROGRAMS];
+    progs[3].enabled = 1;
+    progs[3].zone = 2;
+    char err[80] = "";
+    TEST_ASSERT_TRUE(sched::parsePrograms("# morning\r\n1: 2 06:30 2.5\r\n\n12: 6 21:00 1 41 70\n", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_EQUAL(1, progs[0].enabled);
+    TEST_ASSERT_EQUAL(1, progs[0].zone);
+    TEST_ASSERT_EQUAL(1, progs[11].enabled);
+    TEST_ASSERT_EQUAL_HEX8(0x41, progs[11].days);
+    TEST_ASSERT_EQUAL(2, progs[3].zone);  // not listed: kept
+    sched::Program before[sched::MAX_PROGRAMS];
+    memcpy(before, progs, sizeof(before));
+    TEST_ASSERT_FALSE(sched::parsePrograms("1: off\n2: 9 06:00 1\n", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_EQUAL_STRING("line 2 (program 2): no such zone", err);
+    TEST_ASSERT_EQUAL_MEMORY(before, progs, sizeof(before));  // program 1 not switched off
+    TEST_ASSERT_FALSE(sched::parsePrograms("13: off", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_FALSE(sched::parsePrograms("x: off", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_FALSE(sched::parsePrograms("1 off", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_TRUE(sched::parsePrograms("1: off", 6, progs, err, sizeof(err)));
+    TEST_ASSERT_EQUAL(0, progs[0].enabled);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_weekday);
@@ -151,5 +213,8 @@ int main(int, char**) {
     RUN_TEST(test_rain_skip_with_clock);
     RUN_TEST(test_rain_skip_survives_reboot);
     RUN_TEST(test_rain_skip_set_before_the_clock_is_known);
+    RUN_TEST(test_program_text_round_trip);
+    RUN_TEST(test_program_text_rejects_bad_input);
+    RUN_TEST(test_programs_text_all_or_nothing);
     return UNITY_END();
 }

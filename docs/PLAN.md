@@ -33,7 +33,7 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
 | 3 | LCD + knob UI | done, bench | `lib/ui` (screens and menus, host-tested), `lib/display` (ST7920), `lib/rotary_encoder`; off by default (`UI_LCD`, needs the relays on the expander); the same menus work from the console with `ui`; phase2-testing steps 1 and 8. Not in the menu yet: editing programs, sensor calibration, link test |
-| 3 | Service WiFi + OTA | done, bench | `lib/service_wifi`: own access point for a few minutes (panel menu or console `wifi on`), page at `http://192.168.4.1` with status, stop, log download, settings, firmware upload; phase2-testing step 9 (works on `node-sim`). Not on the page yet: editing programs |
+| 3 | Service WiFi + OTA | done, bench | `lib/service_wifi`: own access point for a few minutes (panel menu or console `wifi on`), page at `http://192.168.4.1` with status, stop, log download, settings, watering programs (same text as the console `prog`, all-or-nothing), firmware upload; phase2-testing step 9 (works on `node-sim`) |
 | 3 | Forecast and recommendations published to MQTT so they are archived | done (smoke-tested with a canned forecast; live Open-Meteo request never run) | `garden/brain/forecast`; `weather.csv`, `recommendations.csv` from the export |
 | 4 | Core + IO-1 schematics and layout (KiCad), enclosure | todo | after the Phase 1 results; includes the microSD socket (12.2) |
 | 4 | SD card archive on the node | todo | section 12.2 |
@@ -44,13 +44,13 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** programs on the service page and in the panel menu → KiCad.
+**Next for a software session, in order:** programs in the panel menu → KiCad (carrier board schematic draft first).
 
 **Before and after any change:**
 
 ```bash
 cd firmware
-pio test -e native            # 129 host tests (pio may live at ~/.platformio/penv/bin/pio)
+pio test -e native            # 132 host tests (pio may live at ~/.platformio/penv/bin/pio)
 ./scripts/test.sh build-all   # every firmware compiles (gateway only if include/secrets.h exists)
 cd ../server                  # needs a broker on localhost:1883, see the header of the test
 python3 tests/smoke_test.py

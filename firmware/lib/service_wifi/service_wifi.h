@@ -27,6 +27,10 @@ struct Host {
     // Apply and store. Returns nullptr when done, otherwise what is wrong; `note`
     // (may stay empty) is extra information shown either way.
     virtual const char* importSettings(const char* json, char* note, size_t noteCap) = 0;
+    virtual void programsText(Print& out) = 0;              // "<n>: <program>" per line, all 12
+    // Lines as written by programsText (only those listed change). nullptr =
+    // saved, otherwise why nothing was changed.
+    virtual const char* importPrograms(const char* text, char* err, size_t errCap) = 0;
     virtual void logCsv(Print& out, uint32_t lastN) = 0;
     virtual uint32_t logRecords() = 0;
     virtual void stopWatering() = 0;                        // close every valve now

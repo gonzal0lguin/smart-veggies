@@ -60,4 +60,17 @@ class RainSkip {
     uint32_t untilUptime_ = 0;
 };
 
+// Text form of one program, as typed at the console (`prog <n> ...`) and as
+// sent by the service page: "<zone> <HH:MM> <litres> [days hex] [skip %]"
+// (zone from 1) or "off". parseProgram returns nullptr when `out` was filled,
+// otherwise a short reason and `out` is untouched.
+const char* parseProgram(const char* text, uint8_t zoneCount, Program& out);
+// Writes the same form ("off" for a disabled program); returns the length.
+size_t formatProgram(const Program& p, char* buf, size_t cap);
+// Several programs, one per line: "<n>: <program text>" (n from 1). Blank
+// lines and lines starting with # are ignored; programs not listed keep
+// their value. All or nothing: on an error `progs` is untouched, the reason
+// (with the line number) is written to err and false is returned.
+bool parsePrograms(const char* text, uint8_t zoneCount, Program* progs, char* err, size_t errCap);
+
 }  // namespace sched

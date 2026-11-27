@@ -851,6 +851,20 @@ struct ServiceHost : svc::Host {
         applySettings();
         return "could not be stored";
     }
+    void programsText(Print& out) override {
+        char line[40];
+        for (uint8_t i = 0; i < sched::MAX_PROGRAMS; i++) {
+            sched::formatProgram(schedule.programs[i], line, sizeof(line));
+            out.printf("%u: %s\n", i + 1, line);
+        }
+    }
+    const char* importPrograms(const char* text, char* err, size_t errCap) override {
+        if (!sched::parsePrograms(text, VALVE_COUNT, schedule.programs, err, errCap)) return err;
+        saveSchedule();
+        Serial.println("programs changed from the service page:");
+        printPrograms();
+        return nullptr;
+    }
     void logCsv(Print& out, uint32_t lastN) override {
         if (logOk) printLog(lastN, out);
     }
@@ -1124,25 +1138,16 @@ static void handleLine(const char* line) {
                           datalog.writeErrors);
         }
     } else if (!strcmp(cmd, "prog") && i1 >= 1 && i1 <= sched::MAX_PROGRAMS && n >= 3) {
-        sched::Program& p = schedule.programs[i1 - 1];
-        unsigned hh = 0, mm = 0, zone = (unsigned)atoi(s2);
-        char hhmm[8] = "", days[8] = "";
-        float litres = 0;
-        int skipPct = 0;
-        if (!strcmp(s2, "off")) {
-            p.enabled = 0;
-        } else if (sscanf(line, "%*s %*s %*s %7s %f %7s %d", hhmm, &litres, days, &skipPct) >= 2 &&
-                   sscanf(hhmm, "%u:%u", &hh, &mm) == 2 && hh < 24 && mm < 60 && zone >= 1 && zone <= VALVE_COUNT &&
-                   litres > 0) {
-            p = sched::Program();
-            p.enabled = 1;
-            p.zone = (uint8_t)(zone - 1);
-            p.startMin = (uint16_t)(hh * 60 + mm);
-            p.ml = (uint32_t)(litres * 1000);
-            if (days[0]) p.days = (uint8_t)(strtoul(days, nullptr, 16) & 0x7F);
-            p.skipAbovePct = (uint8_t)constrain(skipPct, 0, 100);
-        } else {
-            return help();
+        // everything after "prog <n>"
+        const char* rest = line;
+        for (int skip = 0; skip < 2; skip++) {
+            while (*rest == ' ') rest++;
+            while (*rest && *rest != ' ') rest++;
+        }
+        const char* why = sched::parseProgram(rest, VALVE_COUNT, schedule.programs[i1 - 1]);
+        if (why) {
+            Serial.printf("prog: %s\n", why);
+            return;
         }
         saveSchedule();
         printPrograms();

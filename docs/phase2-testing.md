@@ -212,6 +212,11 @@ Works on `node-sim`, so it can be tried before any other hardware arrives.
    saved"; `set telemetry_s` on the console shows the new value and it survives
    a reset. A value outside its range is reported as skipped; broken JSON is
    refused and nothing changes.
+4b. Programs: the box lists all 12 (`n: off` when unused). Change one line to
+   `1: 1 06:30 2.5 3E 60`, Save. Expected "programs saved", and `progs` on
+   the console shows zone 1 at 06:30, 2.5 L, Monday to Friday, skip above
+   60 %; it survives a reset. A wrong line (e.g. zone 9) is refused with its
+   line number and no program changes.
 5. Data log: download "last day". Expected a CSV with the same lines as
    `log dump`. Start `water 1 5` and download "everything" meanwhile: the run
    must still end at its target (the irrigation core keeps running during
@@ -231,6 +236,7 @@ Works on `node-sim`, so it can be tried before any other hardware arrives.
 |---|---|
 | Page loads, status matches | |
 | Settings change stored, bad input refused | |
+| Programs edited, bad line refused | |
 | Log download complete, run not disturbed | |
 | Firmware upload + restart, data kept | |
 | Bad file refused | |
