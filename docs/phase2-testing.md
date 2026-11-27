@@ -91,12 +91,17 @@ and watch `mosquitto_sub -v -t 'garden/node1/#'`:
    `prime_ml`) → detail `inconsistent`, nothing changes.
 6. Power the node off, send a `set`: `no_answer` after the retries; power on,
    send it again: ok.
+7. Calibration: after a node reset, within a minute of the first telemetry,
+   retained `config/cal.s0.dry_mv`, `cal.s0.wet_mv` … and `cal.f0.ppl_x100`
+   appear (one per second) and match `cal` / `k` on the node console.
+   `{"cmd":"get","key":"cal","id":"c1"}` → ok, and they are sent again.
 
 | Check | Result |
 |---|---|
 | get / set / retained value | |
 | out of range, unknown key, clash refused | |
 | survives node reset | |
+| calibration topics after boot and on `get cal` | |
 
 ## Step 4 — DS3231 clock (when the module arrives)
 

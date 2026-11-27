@@ -12,6 +12,7 @@
 #include <OneWire.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <esp_idf_version.h>
 #include <esp_task_wdt.h>
 
 #include "config.h"
@@ -427,8 +428,55 @@ static void pumpOutbox() {
     outboxFrameType = f.type;
 }
 
+// ------------------------------------------------- calibration report
+// Sensor calibration lives in NVS on the node, but a model on the server needs
+// it to turn readings back into raw values. It is sent once per boot, as
+// MSG_CONFIG_VALUE frames with "cal." keys (published retained on
+// garden/node1/config/cal.*), starting when the gateway first acknowledges
+// something, so it is not sent while nobody listens. {"cmd":"get","key":"cal"}
+// sends it again. Unacknowledged: a lost value is fixed by asking again.
+//   cal.s<n>.dry_mv / cal.s<n>.wet_mv   moisture channel n (0 = not calibrated)
+//   cal.f<n>.ppl_x100                   flow sensor n, pulses per litre x 100
+static int calNext = -1;          // next item to send, -1 = nothing to do
+static bool calReported = false;  // sent once since boot
+static uint32_t calNextMs = 0;
+
+static void startCalReport() { calNext = 0, calNextMs = 0; }
+
+static void pumpCalReport(uint32_t now) {
+#ifdef SIM
+    calNext = -1;
+#else
+    if (calNext < 0 || !radioOk || lora.pending() || (int32_t)(now - calNextMs) < 0) return;
+    const int soilItems = 2 * soil.channels();
+    if (calNext >= soilItems + FLOW_COUNT) {
+        calNext = -1;
+        calReported = true;
+        return;
+    }
+    proto::ConfigValue m;
+    if (calNext < soilItems) {
+        uint8_t ch = (uint8_t)(calNext / 2);
+        bool dry = calNext % 2 == 0;
+        const SoilMoisture::Calibration& c = soil.calibration(ch);
+        m.value = (int32_t)lroundf(dry ? c.dryMv : c.wetMv);
+        snprintf(m.key, sizeof(m.key), "cal.s%u.%s", ch + 1, dry ? "dry_mv" : "wet_mv");
+    } else {
+        uint8_t i = (uint8_t)(calNext - soilItems);
+        m.value = (int32_t)lroundf(flow[i].pulsesPerLitre() * 100.0f);
+        snprintf(m.key, sizeof(m.key), "cal.f%u.ppl_x100", i + 1);
+    }
+    proto::Frame f = lora.make(proto::ADDR_GATEWAY);
+    proto::encode(m, f);
+    lora.send(f);
+    calNext++;
+    calNextMs = now + 1000;  // one a second: leaves the air free for commands
+#endif
+}
+
 static void onOutboxResult(bool acked) {
     outboxBusy = false;
+    if (acked && !calReported && calNext < 0) startCalReport();
     if (acked) {
         datalog.ack(outboxRecord);
         saveCursor();
@@ -481,6 +529,16 @@ static uint8_t execute(const proto::Cmd& c, uint8_t& detail) {
 // Settings over the link: read or change one key. The value the key has
 // afterwards is reported back either way, so the server sees what is in force.
 static uint8_t executeConfig(const proto::Config& c, uint8_t& detail, bool& known) {
+    if (!strcmp(c.key, "cal")) {  // not a setting: asks for the calibration report again
+        known = false;
+        if (c.op != proto::CFG_GET) {
+            detail = (uint8_t)settings::Result::UnknownKey;
+            return proto::ACK_INVALID;
+        }
+        startCalReport();
+        detail = 0;
+        return proto::ACK_OK;
+    }
     int32_t v;
     settings::Result r = settings::get(cfg, c.key, v);
     known = r == settings::Result::Ok;
@@ -1110,11 +1168,13 @@ static void handleLine(const char* line) {
             prefs.putBytes(key, v, sizeof(v));
             Serial.printf("  soil %u %s = %.0f mV\n", ch + 1, dry ? "dry" : "wet", mv);
         }
+        if (calReported) startCalReport();  // the server keeps the latest values
     } else if (!strcmp(cmd, "k") && i1 >= 1 && i1 <= FLOW_COUNT && f2 > 0) {
         char key[8];
         snprintf(key, sizeof(key), "k%u", i1 - 1);
         flow[i1 - 1].setPulsesPerLitre(f2);
         prefs.putFloat(key, f2);
+        if (calReported) startCalReport();
 #endif
     } else {
         help();
@@ -1324,7 +1384,16 @@ void setup() {
     lcd.begin();
     knob.begin();
 #endif
-    esp_task_wdt_init(15, true);  // frozen firmware -> reset -> valves.begin() closes everything
+    // frozen firmware -> reset -> valves.begin() closes everything
+#if ESP_IDF_VERSION_MAJOR >= 5
+    esp_task_wdt_config_t wdt = {};
+    wdt.timeout_ms = 15000;
+    wdt.idle_core_mask = 0;
+    wdt.trigger_panic = true;
+    esp_task_wdt_reconfigure(&wdt);  // the core already started the watchdog
+#else
+    esp_task_wdt_init(15, true);
+#endif
     esp_task_wdt_add(nullptr);
     sendEvent(proto::EV_BOOT, proto::NO_ZONE, (uint8_t)esp_reset_reason(), 0, 0);
     help();
@@ -1362,6 +1431,7 @@ void loop() {
         sendStatus();
     }
     pumpOutbox();
+    pumpCalReport(now);
 
     serviceWifi.poll(now);
     if (serviceWifi.restartDue(millis())) {  // new firmware stored: valves shut, upload position saved, restart

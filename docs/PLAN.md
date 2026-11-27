@@ -29,7 +29,7 @@ State words: **done** = written and checked as far as possible without hardware
 | 3 | Settings module (zone limits, sensor placement, periods, timezone at runtime; JSON in NVS) | done, bench | `lib/settings`; console `set`; step 1 |
 | 3 | Rain-skip survives reboot · daylight-saving rule | done, bench | `sched::RainSkip`, `timeconv::TimeZone`; steps 1 and 2 |
 | 3 | Settings from the server (CONFIG message) | done, bench | `MSG_CONFIG` / `MSG_CONFIG_VALUE` in `lib/protocol`; on `garden/node1/cmd`: `{"cmd":"set","key":"z1.max_run_s","value":900}` or `{"cmd":"get","key":...}`; the node reports the value in force, published retained on `garden/node1/config/<key>`. fake node + smoke test cover it; phase2-testing step 2b (never run on hardware) |
-| 3 | Calibration reported once per boot | **todo — next** | can use `MSG_CONFIG_VALUE` |
+| 3 | Calibration reported once per boot | done, bench | after the first acked record the node sends one `MSG_CONFIG_VALUE` per second: `cal.s<n>.dry_mv`, `cal.s<n>.wet_mv` per soil channel, `cal.f<n>.ppl_x100` per flow sensor → retained `garden/node1/config/cal.*`; again after a `cal`/`k` console change or `{"cmd":"get","key":"cal"}`; phase2-testing step 2b |
 | 3 | HOA switch inputs, INA219 supply voltage + valve current check | done, bench | `lib/hoa`, `lib/power`; switches off by default (`HOA_MCP23017_ADDR`), INA219 found at boot; phase2-testing steps 1 and 7. 6 switches need 12 inputs: a second MCP23017, they do not fit beside 6 relays |
 | 3 | `ValveBank` MCP23017 backend | done, bench | `lib/valves/mcp23017`, off by default: `VALVE_MCP23017_ADDR` in `config.h`; phase2-testing step 6 |
 | 3 | LCD + knob UI | done, bench | `lib/ui` (screens and menus, host-tested), `lib/display` (ST7920), `lib/rotary_encoder`; off by default (`UI_LCD`, needs the relays on the expander); the same menus work from the console with `ui`; phase2-testing steps 1 and 8. Not in the menu yet: editing programs, sensor calibration, link test |
@@ -44,7 +44,7 @@ the steps in [phase2-testing.md](phase2-testing.md); write the results into the
 tables in those two files. Results that change the design: LoRa air rate,
 relay behaviour during reset, YF-S201 accuracy at drip flow, moisture sensor yield.
 
-**Next for a software session, in order:** calibration reported at boot → programs on the service page and in the panel menu → KiCad.
+**Next for a software session, in order:** programs on the service page and in the panel menu → KiCad.
 
 **Before and after any change:**
 
@@ -690,7 +690,7 @@ for it can come later since tier A already covers outages.
   | Weather forecast as it was at decision time, and actual weather | Open-Meteo via `garden-brain`, `garden/brain/forecast` every 3 h (yesterday as observed, today, tomorrow, next 24 h) | archived once the brain runs with coordinates set |
   | Recommendations and whether they were applied | `garden/brain/recommendation` (with `auto_applied`) | archived once the brain runs |
   | What grows where, planting dates, growth stage | `garden.yaml` (history through git), later the planting journal | partly |
-  | Sensor calibration and zone flow constants | node settings | todo: report them once per boot |
+  | Sensor calibration and zone flow constants | node settings | reported once per boot on retained `garden/node1/config/cal.*` |
   | Photos | camera (Phase 6) | later |
 
 - First targets, in order of usefulness: drying rate per bed (how fast moisture
