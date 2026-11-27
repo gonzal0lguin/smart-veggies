@@ -10,6 +10,25 @@ static const char* const MENU[] = {"Manual run", "Stop all", "Schedules", "Rain 
                                    "Zones",      "Programs", "Settings",  "Diagnostics", "Service WiFi", "Back"};
 enum MenuItem { M_RUN, M_STOP, M_AUTO, M_RAIN, M_CLEAR, M_ZONES, M_PROGRAMS, M_SETTINGS, M_DIAG, M_WIFI, M_BACK, M_COUNT };
 enum RunField { F_ZONE, F_BY, F_AMOUNT, F_START, F_BACK, F_COUNT };
+enum ProgField { P_ON, P_ZONE, P_START, P_LITRES, P_DAYS, P_SKIP, P_SAVE, P_CANCEL, P_COUNT };
+
+// Weekday choices offered by the knob (bit 0 = Sunday): the common patterns,
+// then each single day. A program set elsewhere to another mix keeps it
+// until the field is turned.
+static const uint8_t DAY_CHOICES[] = {sched::EVERY_DAY, 0x2A /* M W F */, 0x54 /* T T S */, 0x55 /* S T T S */,
+                                      0x3E /* Mon-Fri */, 0x41 /* weekend */, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40};
+constexpr int DAY_CHOICE_COUNT = (int)(sizeof(DAY_CHOICES) / sizeof(DAY_CHOICES[0]));
+
+static void dayLetters(uint8_t days, char* out) {  // "SMTWTFS", '-' = not that day
+    static const char L[] = "SMTWTFS";
+    for (int d = 0; d < 7; d++) out[d] = days & (1u << d) ? L[d] : '-';
+    out[7] = 0;
+}
+
+static void litresText(uint32_t ml, char* out, size_t cap) {
+    if (ml % 100) snprintf(out, cap, "%u.%03u", (unsigned)(ml / 1000), (unsigned)(ml % 1000));
+    else snprintf(out, cap, "%u.%u", (unsigned)(ml / 1000), (unsigned)(ml / 100 % 10));
+}
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -79,6 +98,10 @@ void Ui::back() {
             screen_ = Screen::Settings;
             cursor_ = (int)editKey_;
             break;
+        case Screen::ProgramEdit:
+            screen_ = Screen::Programs;
+            cursor_ = progIndex_;
+            break;
         default: screen_ = Screen::Menu; break;
     }
 }
@@ -99,6 +122,8 @@ int Ui::listCount() const {
     if (screen_ == Screen::Menu) return M_COUNT;
     if (screen_ == Screen::Settings) return (int)settings::keyCount();
     if (screen_ == Screen::ManualRun) return F_COUNT;
+    if (screen_ == Screen::Programs) return sched::MAX_PROGRAMS;
+    if (screen_ == Screen::ProgramEdit) return P_COUNT;
     return 0;
 }
 
@@ -122,6 +147,34 @@ void Ui::start() {
         screen_ = Screen::Home;
     } else {
         toast("%s", rejectText(r));
+    }
+}
+
+// Turning while a program field is being edited. Litres are in tenths, capped by the zone's own limit.
+void Ui::turnProgram(int detents, int accel) {
+    sched::Program& p = prog_;
+    switch (cursor_) {
+        case P_ZONE: p.zone = (uint8_t)clampi(p.zone + detents, 0, settings::ZONES - 1); break;
+        case P_START: {
+            int m = ((int)p.startMin + detents * 5 * accel) % 1440;
+            p.startMin = (uint16_t)(m < 0 ? m + 1440 : m);
+            break;
+        }
+        case P_LITRES: {
+            int32_t hi = host_.settings().zone[p.zone].maxRunMl / 100;
+            if (hi < 5) hi = 5;
+            p.ml = (uint32_t)clampi((int)(p.ml / 100) + detents * 5 * accel, 5, hi) * 100;
+            break;
+        }
+        case P_DAYS: {
+            int i = 0;
+            while (i < DAY_CHOICE_COUNT && DAY_CHOICES[i] != p.days) i++;
+            if (i == DAY_CHOICE_COUNT) i = detents > 0 ? -1 : 0;  // a mix not in the list
+            i = ((i + detents) % DAY_CHOICE_COUNT + DAY_CHOICE_COUNT) % DAY_CHOICE_COUNT;
+            p.days = DAY_CHOICES[i];
+            break;
+        }
+        case P_SKIP: p.skipAbovePct = (uint8_t)clampi(p.skipAbovePct + detents * 5, 0, 100); break;
     }
 }
 
@@ -151,9 +204,13 @@ void Ui::turn(int detents, int accel) {
             break;
         case Screen::RainSkip: rainHours_ = clampi(rainHours_ + detents * 6, 0, 168); break;
         case Screen::Zones: cursor_ = clampi(cursor_ + detents, 0, settings::ZONES - 1); break;
-        case Screen::Programs:
+        case Screen::Programs: cursor_ = clampi(cursor_ + detents, 0, sched::MAX_PROGRAMS - 1); break;
+        case Screen::ProgramEdit:
+            if (editing_) turnProgram(detents, accel);
+            else cursor_ = clampi(cursor_ + detents, 0, P_COUNT - 1);
+            break;
         case Screen::Diagnostics: {
-            int lines = host_.infoLines(screen_ == Screen::Programs ? Info::Programs : Info::Diagnostics);
+            int lines = host_.infoLines(Info::Diagnostics);
             int max = lines > ROWS - 1 ? lines - (ROWS - 1) : 0;
             cursor_ = clampi(cursor_ + detents, 0, max);
             break;
@@ -242,6 +299,36 @@ void Ui::click() {
             else toast("rain skip cancelled");
             screen_ = Screen::Home;
             break;
+        case Screen::Programs:
+            progIndex_ = (uint8_t)cursor_;
+            prog_ = host_.program(progIndex_);
+            if (!prog_.ml && !prog_.seconds) {  // never set: start from something sensible
+                prog_.ml = 2000;
+                prog_.startMin = 6 * 60;
+                prog_.days = sched::EVERY_DAY;
+            }
+            if (!prog_.days) prog_.days = sched::EVERY_DAY;
+            if (prog_.zone >= settings::ZONES) prog_.zone = 0;
+            go(Screen::ProgramEdit);
+            break;
+        case Screen::ProgramEdit:
+            if (cursor_ == P_ON) {
+                prog_.enabled = !prog_.enabled;
+            } else if (cursor_ == P_SAVE) {
+                host_.program(progIndex_) = prog_;
+                toast(host_.programsChanged() ? "program %u saved" : "NOT STORED", progIndex_ + 1u);
+                back();
+            } else if (cursor_ == P_CANCEL) {
+                back();
+            } else {
+                editing_ = !editing_;
+                if (!editing_ && cursor_ == P_ZONE && prog_.ml) {  // keep litres inside the new zone's limit
+                    cursor_ = P_LITRES;
+                    turnProgram(0, 1);
+                    cursor_ = P_ZONE;
+                }
+            }
+            break;
         case Screen::Settings:
             editKey_ = (size_t)cursor_;
             editValue_ = settings::value(host_.settings(), editKey_);
@@ -268,7 +355,7 @@ void Ui::longPress() {
     if (screen_ == Screen::Home) {
         host_.stopAll();
         toast("all valves closed");
-    } else if (screen_ == Screen::ManualRun && editing_) {
+    } else if ((screen_ == Screen::ManualRun || screen_ == Screen::ProgramEdit) && editing_) {
         editing_ = false;
     } else {
         back();
@@ -276,6 +363,34 @@ void Ui::longPress() {
 }
 
 // ------------------------------------------------------------------- render
+void Ui::programField(int f, char* out, size_t cap) {
+    const sched::Program& p = prog_;
+    const bool ed = editing_ && f == cursor_;
+    const char* a = ed ? "<" : "";
+    const char* b = ed ? ">" : "";
+    char v[12];
+    switch (f) {
+        case P_ON: snprintf(out, cap, "Program   %s", p.enabled ? "ON" : "off"); break;
+        case P_ZONE: snprintf(out, cap, "Zone      %s%u%s", a, p.zone + 1u, b); break;
+        case P_START: snprintf(out, cap, "Start     %s%02u:%02u%s", a, p.startMin / 60u, p.startMin % 60u, b); break;
+        case P_LITRES:
+            litresText(p.ml, v, sizeof(v));
+            snprintf(out, cap, "Litres    %s%s%s", a, v, b);
+            break;
+        case P_DAYS:
+            dayLetters(p.days, v);
+            snprintf(out, cap, "Days      %s%s%s", a, v, b);
+            break;
+        case P_SKIP:
+            if (p.skipAbovePct) snprintf(v, sizeof(v), "%u%%", p.skipAbovePct);
+            else snprintf(v, sizeof(v), "never");
+            snprintf(out, cap, "Skip if>= %s%s%s", a, v, b);
+            break;
+        case P_SAVE: snprintf(out, cap, "Save"); break;
+        case P_CANCEL: snprintf(out, cap, "Cancel"); break;
+    }
+}
+
 void Ui::listItem(int i, char* out, size_t cap) {
     if (screen_ == Screen::Menu) {
         if (i == M_AUTO) {
@@ -291,6 +406,16 @@ void Ui::listItem(int i, char* out, size_t cap) {
         int vl = snprintf(val, sizeof(val), "%ld", (long)settings::value(host_.settings(), (size_t)i));
         int room = COLS - 1 - vl;  // name is cut rather than the value
         snprintf(out, cap, "%-*.*s %s", room, room, name, val);
+    } else if (screen_ == Screen::Programs) {
+        const sched::Program& p = host_.program((uint8_t)i);
+        char amount[12];
+        if (p.ml) litresText(p.ml, amount, sizeof(amount)), strcat(amount, "L");
+        else snprintf(amount, sizeof(amount), "%us", p.seconds);
+        if (!p.enabled) snprintf(out, cap, "%2d off", i + 1);
+        else snprintf(out, cap, "%2d z%u %02u:%02u %s%s", i + 1, p.zone + 1u, p.startMin / 60u, p.startMin % 60u, amount,
+                      p.days == sched::EVERY_DAY ? "" : " *");  // * = not every day
+    } else if (screen_ == Screen::ProgramEdit) {
+        programField(i, out, cap);
     }
 }
 
@@ -436,7 +561,13 @@ const Frame& Ui::render() {
             put(5, "click=set hold=back");
             break;
         case Screen::Zones: renderZone(); break;
-        case Screen::Programs: renderInfo(Info::Programs, "Programs"); break;
+        case Screen::Programs: list("Programs", sched::MAX_PROGRAMS, cursor_); break;
+        case Screen::ProgramEdit: {
+            char t[COLS + 1];
+            snprintf(t, sizeof(t), "Program %u", progIndex_ + 1u);
+            list(t, P_COUNT, cursor_);
+            break;
+        }
         case Screen::Diagnostics: renderInfo(Info::Diagnostics, "Diagnostics"); break;
         case Screen::Wifi: renderWifi(); break;
         case Screen::Settings: list("Settings", (int)settings::keyCount(), cursor_); break;

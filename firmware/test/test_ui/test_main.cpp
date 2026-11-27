@@ -20,7 +20,8 @@ struct FakeHost : Host {
     uint16_t runS = 0, rainHours = 999;
     irr::Reject answer = irr::Reject::Ok;
     bool storeOk = true;
-    uint8_t progs = 0;
+    sched::Program progs[sched::MAX_PROGRAMS];
+    int progSaves = 0;
     bool wifi = false, wifiStarts = true;
 
     void status(Status& out) override { out = st; }
@@ -33,10 +34,10 @@ struct FakeHost : Host {
     void setRainSkip(uint16_t h) override { rainHours = h; }
     settings::Settings& settings() override { return cfg; }
     bool settingsChanged() override { return changed++, storeOk; }
-    uint8_t infoLines(Info page) override { return page == Info::Programs ? progs : 9; }
-    void infoLine(Info page, uint8_t i, char* out, size_t cap) override {
-        snprintf(out, cap, "%s line %u", page == Info::Programs ? "prog" : "diag", i);
-    }
+    sched::Program& program(uint8_t i) override { return progs[i]; }
+    bool programsChanged() override { return progSaves++, storeOk; }
+    uint8_t infoLines(Info) override { return 9; }
+    void infoLine(Info, uint8_t i, char* out, size_t cap) override { snprintf(out, cap, "diag line %u", i); }
     bool serviceWifi() override { return wifi; }
     bool setServiceWifi(bool on) override { return wifi = on && wifiStarts, !on || wifiStarts; }
     void serviceWifiInfo(char* ssid, size_t ssidCap, char* pass, size_t passCap) override {
@@ -106,7 +107,7 @@ static void test_no_row_is_ever_longer_than_the_display() {
     r.host.st.runMl = 123456;
     r.host.st.rainSkip = true;
     r.host.st.rainSkipH = 168;
-    r.host.progs = 3;
+    r.host.progs[0].enabled = 1, r.host.progs[0].ml = 999900, r.host.progs[0].startMin = 1439, r.host.progs[0].days = 0x2A;
     for (int step = 0; step < 400; step++) {
         const Frame& f = r.ui.render();
         for (uint8_t row = 0; row < ROWS; row++) TEST_ASSERT_TRUE(strlen(f.text[row]) <= COLS);
@@ -254,10 +255,6 @@ static void test_zone_and_info_pages() {
     r.ui.click();
     TEST_ASSERT_EQUAL((int)Screen::Menu, (int)r.ui.screen());
     r.ui.longPress();
-    r.menu(6);
-    TEST_ASSERT_TRUE(r.has("(nothing)"));
-    r.ui.longPress();
-    r.ui.longPress();
     r.menu(8);
     TEST_ASSERT_EQUAL_STRING("diag line 0", r.row(1));
     r.ui.turn(100);
@@ -332,6 +329,141 @@ static void test_idle_returns_home_and_backlight_times_out() {
     TEST_ASSERT_TRUE(r.ui.backlight());
 }
 
+static sched::Program prog(uint8_t zone, uint16_t startMin, uint32_t ml, uint8_t days = sched::EVERY_DAY) {
+    sched::Program p;
+    p.enabled = 1, p.zone = zone, p.startMin = startMin, p.ml = ml, p.days = days;
+    return p;
+}
+
+static void test_programs_list_shows_all_twelve() {
+    Rig r;
+    r.host.progs[0] = prog(1, 6 * 60 + 30, 2500);
+    r.host.progs[2] = prog(0, 21 * 60, 250, 0x2A);
+    r.host.progs[3] = prog(5, 0, 4000);
+    r.host.progs[3].enabled = 0;  // switched off but remembered
+    r.menu(6);
+    TEST_ASSERT_EQUAL((int)Screen::Programs, (int)r.ui.screen());
+    TEST_ASSERT_EQUAL_STRING("Programs", r.row(0));
+    TEST_ASSERT_EQUAL_STRING(" 1 z2 06:30 2.5L", r.row(1));
+    TEST_ASSERT_EQUAL_STRING(" 2 off", r.row(2));
+    TEST_ASSERT_EQUAL_STRING(" 3 z1 21:00 0.250L *", r.row(3));  // * = not every day
+    TEST_ASSERT_EQUAL_STRING(" 4 off", r.row(4));
+    TEST_ASSERT_EQUAL(1, r.selectedRow());
+    r.ui.turn(100);
+    TEST_ASSERT_EQUAL_STRING("12 off", r.row(5));
+    TEST_ASSERT_EQUAL(5, r.selectedRow());
+    r.ui.longPress();
+    TEST_ASSERT_EQUAL((int)Screen::Menu, (int)r.ui.screen());
+}
+
+static void test_new_program_is_edited_and_saved() {
+    Rig r;
+    r.menu(6);
+    r.ui.turn(1);
+    r.ui.click();  // program 2, never set
+    TEST_ASSERT_EQUAL((int)Screen::ProgramEdit, (int)r.ui.screen());
+    TEST_ASSERT_EQUAL_STRING("Program 2", r.row(0));
+    TEST_ASSERT_EQUAL_STRING("Program   off", r.row(1));
+    TEST_ASSERT_EQUAL_STRING("Zone      1", r.row(2));
+    TEST_ASSERT_EQUAL_STRING("Start     06:00", r.row(3));
+    TEST_ASSERT_EQUAL_STRING("Litres    2.0", r.row(4));
+    r.ui.click();  // on/off toggles at once
+    TEST_ASSERT_EQUAL_STRING("Program   ON", r.row(1));
+    r.ui.turn(1);
+    r.ui.click();
+    TEST_ASSERT_EQUAL_STRING("Zone      <1>", r.row(2));
+    r.ui.turn(2);
+    r.ui.click();
+    TEST_ASSERT_EQUAL_STRING("Zone      3", r.row(2));
+    r.ui.turn(1);
+    r.ui.click();
+    r.ui.turn(6);  // 5 min a detent
+    r.ui.turn(3, 5);  // fast: 25 min a detent
+    TEST_ASSERT_EQUAL_STRING("Start     <07:45>", r.row(3));
+    r.ui.click();
+    r.ui.turn(1);
+    r.ui.click();
+    r.ui.turn(1);  // 0.5 L a detent
+    r.ui.click();
+    r.ui.turn(1);
+    r.ui.click();
+    TEST_ASSERT_TRUE(r.has("Days      <SMTWTFS>"));
+    r.ui.turn(1);
+    TEST_ASSERT_TRUE(r.has("Days      <-M-W-F->"));
+    r.ui.click();
+    r.ui.turn(1);
+    TEST_ASSERT_TRUE(r.has("Skip if>= never"));
+    r.ui.click();
+    r.ui.turn(12);
+    TEST_ASSERT_TRUE(r.has("Skip if>= <60%>"));
+    r.ui.longPress();  // leaves the field, keeps the value, stays in the editor
+    TEST_ASSERT_EQUAL((int)Screen::ProgramEdit, (int)r.ui.screen());
+    TEST_ASSERT_TRUE(r.has("Skip if>= 60%"));
+    TEST_ASSERT_EQUAL(0, r.host.progSaves);
+    TEST_ASSERT_EQUAL(0, r.host.progs[1].enabled);  // nothing written before Save
+    r.ui.turn(1);
+    TEST_ASSERT_EQUAL_STRING("Save", r.row(r.selectedRow()));
+    r.ui.click();
+    TEST_ASSERT_EQUAL(1, r.host.progSaves);
+    TEST_ASSERT_EQUAL((int)Screen::Programs, (int)r.ui.screen());
+    TEST_ASSERT_EQUAL_STRING("program 2 saved", r.row(5));
+    TEST_ASSERT_EQUAL_STRING(" 2 z3 07:45 2.5L *", r.row(r.selectedRow()));
+    // the same program the console and service page would write
+    char text[48];
+    sched::formatProgram(r.host.progs[1], text, sizeof(text));
+    TEST_ASSERT_EQUAL_STRING("3 07:45 2.500 2A 60", text);
+    sched::Program back;
+    TEST_ASSERT_NULL(sched::parseProgram(text, settings::ZONES, back));
+    const sched::Program& p = r.host.progs[1];
+    TEST_ASSERT_TRUE(back.enabled == p.enabled && back.zone == p.zone && back.days == p.days && back.startMin == p.startMin &&
+                     back.ml == p.ml && back.seconds == p.seconds && back.skipAbovePct == p.skipAbovePct);
+}
+
+static void test_program_edit_limits_cancel_and_store_failure() {
+    Rig r;
+    r.host.progs[0] = prog(0, 23 * 60 + 55, 20000);
+    r.host.cfg.zone[1].maxRunMl = 5000;
+    r.menu(6);
+    r.ui.click();
+    r.ui.turn(2);
+    r.ui.click();
+    r.ui.turn(1);  // start wraps past midnight
+    TEST_ASSERT_TRUE(r.has("Start     <00:00>"));
+    r.ui.turn(-2);
+    TEST_ASSERT_TRUE(r.has("Start     <23:50>"));
+    r.ui.click();
+    r.ui.turn(1);
+    r.ui.click();
+    r.ui.turn(100, 5);
+    TEST_ASSERT_TRUE(r.has("Litres    <30.0>"));  // zone 1 cap
+    r.ui.turn(-100, 5);
+    TEST_ASSERT_TRUE(r.has("Litres    <0.5>"));
+    r.ui.turn(39, 1);
+    r.ui.click();
+    r.ui.turn(-2);  // back to the zone: zone 2 allows only 5 L
+    r.ui.click();
+    r.ui.turn(1);
+    r.ui.click();
+    TEST_ASSERT_TRUE(r.has("Litres    5.0"));
+    // long press outside a field leaves without saving
+    r.ui.longPress();
+    TEST_ASSERT_EQUAL((int)Screen::Programs, (int)r.ui.screen());
+    TEST_ASSERT_EQUAL(0, r.host.progSaves);
+    TEST_ASSERT_EQUAL(20000, r.host.progs[0].ml);
+    TEST_ASSERT_EQUAL(0, r.host.progs[0].zone);
+    // switching a program off is a save like any other; a failed store says so
+    r.host.storeOk = false;
+    r.ui.click();
+    r.ui.click();  // off
+    r.ui.turn(100);
+    r.ui.turn(-1);  // Save (Cancel is last)
+    r.ui.click();
+    TEST_ASSERT_EQUAL(1, r.host.progSaves);
+    TEST_ASSERT_EQUAL(0, r.host.progs[0].enabled);
+    TEST_ASSERT_EQUAL(20000, r.host.progs[0].ml);  // kept for switching it on again
+    TEST_ASSERT_EQUAL_STRING("NOT STORED", r.row(5));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_home_shows_clock_zones_and_alerts);
@@ -347,5 +479,8 @@ int main(int, char**) {
     RUN_TEST(test_setting_is_edited_checked_and_stored);
     RUN_TEST(test_inconsistent_setting_is_refused);
     RUN_TEST(test_idle_returns_home_and_backlight_times_out);
+    RUN_TEST(test_programs_list_shows_all_twelve);
+    RUN_TEST(test_new_program_is_edited_and_saved);
+    RUN_TEST(test_program_edit_limits_cancel_and_store_failure);
     return UNITY_END();
 }

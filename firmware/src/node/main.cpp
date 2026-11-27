@@ -637,7 +637,7 @@ static void pollLink() {
 }
 
 // ------------------------------------------------------------------ schedules
-static void saveSchedule() { prefs.putBytes("progs", schedule.programs, sizeof(schedule.programs)); }
+static bool saveSchedule() { return prefs.putBytes("progs", schedule.programs, sizeof(schedule.programs)) == sizeof(schedule.programs); }
 
 static void runSchedules() {
     if (!wallClock.valid) return;
@@ -969,23 +969,15 @@ struct PanelHost : ui::Host {
         applySettings();
         return saveSettings();
     }
-    uint8_t infoLines(ui::Info page) override {
-        if (page == ui::Info::Diagnostics) return 10;
-        uint8_t n = 0;
-        for (const sched::Program& p : schedule.programs) n += p.enabled ? 1 : 0;
-        return n;
+    sched::Program& program(uint8_t i) override { return schedule.programs[i < sched::MAX_PROGRAMS ? i : 0]; }
+    bool programsChanged() override {
+        bool ok = saveSchedule();
+        Serial.println(ok ? "programs changed from the panel:" : "programs changed from the panel, NOT STORED:");
+        printPrograms();
+        return ok;
     }
-    void infoLine(ui::Info page, uint8_t i, char* out, size_t cap) override {
-        if (page == ui::Info::Programs) {
-            for (uint8_t k = 0; k < sched::MAX_PROGRAMS; k++) {
-                const sched::Program& p = schedule.programs[k];
-                if (!p.enabled || i--) continue;
-                if (p.ml) snprintf(out, cap, "%u z%u %02u:%02u %.1f L", k + 1, p.zone + 1, p.startMin / 60, p.startMin % 60, p.ml / 1000.0f);
-                else snprintf(out, cap, "%u z%u %02u:%02u %u s", k + 1, p.zone + 1, p.startMin / 60, p.startMin % 60, p.seconds);
-                return;
-            }
-            return;
-        }
+    uint8_t infoLines(ui::Info) override { return 10; }
+    void infoLine(ui::Info, uint8_t i, char* out, size_t cap) override {
         switch (i) {
             case 0: snprintf(out, cap, "firmware %s", FW_VERSION); break;
             case 1: snprintf(out, cap, "up %u h %u min", uptimeS() / 3600, uptimeS() / 60 % 60); break;

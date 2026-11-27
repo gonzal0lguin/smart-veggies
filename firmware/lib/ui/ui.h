@@ -4,6 +4,8 @@
 //   Home (clock, zones, active run, alerts)
 //     click -> main menu            long press -> STOP ALL
 //   Menus: turn to scroll, click to select or edit, long press = back/cancel.
+//   Programs: list of all 12; click one to edit on/off, zone, start, litres,
+//   weekdays and the soil skip level; nothing is stored until Save.
 //   A minute without input returns to Home.
 //
 // Pure logic, no Arduino dependencies: the screen is a grid of 6 x 21
@@ -15,6 +17,7 @@
 #include <stdint.h>
 
 #include "irrigation.h"
+#include "scheduler.h"
 #include "settings.h"
 
 namespace ui {
@@ -55,7 +58,7 @@ struct Status {
     uint16_t supplyMv = 0;    // 0 = not measured
 };
 
-enum class Info : uint8_t { Programs, Diagnostics };
+enum class Info : uint8_t { Diagnostics };
 
 struct Host {
     virtual ~Host() {}
@@ -69,6 +72,10 @@ struct Host {
     virtual void setRainSkip(uint16_t hours) = 0;  // 0 = cancel
     virtual settings::Settings& settings() = 0;
     virtual bool settingsChanged() = 0;  // apply and store; false = could not be stored
+    // Watering programs, i < sched::MAX_PROGRAMS. The UI edits a copy and
+    // writes it back only on Save, then calls programsChanged().
+    virtual sched::Program& program(uint8_t i) = 0;
+    virtual bool programsChanged() = 0;  // store; false = could not be stored
     virtual uint8_t infoLines(Info page) = 0;
     virtual void infoLine(Info page, uint8_t i, char* out, size_t cap) = 0;
     // Service WiFi (phone access for logs, settings and firmware upload).
@@ -78,7 +85,7 @@ struct Host {
     virtual void serviceWifiInfo(char* ssid, size_t ssidCap, char* pass, size_t passCap) = 0;
 };
 
-enum class Screen : uint8_t { Home, Menu, ManualRun, RainSkip, Zones, Programs, Diagnostics, Settings, SettingEdit, Wifi };
+enum class Screen : uint8_t { Home, Menu, ManualRun, RainSkip, Zones, Programs, ProgramEdit, Diagnostics, Settings, SettingEdit, Wifi };
 
 class Ui {
    public:
@@ -112,6 +119,8 @@ class Ui {
     void renderInfo(Info page, const char* title);
     void renderSettingEdit();
     void renderWifi();
+    void turnProgram(int detents, int accel);
+    void programField(int field, char* out, size_t cap);
 
     Host& host_;
     Frame frame_ = {};
@@ -131,6 +140,9 @@ class Ui {
     int32_t rainHours_ = 24;
     size_t editKey_ = 0;
     int32_t editValue_ = 0;
+    // program being edited (a copy, written back on Save)
+    uint8_t progIndex_ = 0;
+    sched::Program prog_;
 };
 
 const char* rejectText(irr::Reject r);

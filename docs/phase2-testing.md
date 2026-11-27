@@ -38,6 +38,7 @@ can change constants used here.
 | `ui click`, `ui click` (Manual run), `ui turn 3`, `ui click` | `zone 1 started` on the screen; the run appears in `status` | |
 | `ui long` on the home screen during a run | valve closes, `all valves closed` | |
 | `ui click`, `ui turn 7`, `ui click`, pick a key, `ui click`, `ui turn -5`, `ui click` | `saved`; `set` shows the new value marked `*` | |
+| `ui click`, `ui turn 6`, `ui click` (Programs), `ui click` (program 1), `ui click` (ON), `ui turn 6` (Save), `ui click` | `program 1 saved`; the console prints `prog 1: zone 1 at 06:00 days 0x7F  2.0 L ...`; still there after pressing EN (`progs`) | |
 | `set hand_alarm_min 1`, `hoa 3 hand`, wait | `LEFT IN HAND for 1 min`, repeated every minute until `hoa 3 auto` | |
 
 Zone/sensor numbers in the console start at 1. `help` lists everything.
@@ -196,6 +197,7 @@ and flash `node`.
 | `node`: home screen | same content as `ui` on the console, updates as zones change | |
 | Manual run from the knob | starts; long press on the home screen stops it | |
 | Change a setting from the knob | `saved`, survives a reboot | |
+| Edit a program from the knob (start time, litres, days) | `program n saved`; `progs` shows the same; survives a reboot | |
 | Leave a menu open for a minute | returns to the home screen | |
 | Watering while the knob is used | flow counting and the link are not disturbed (litres still right) | |
 
@@ -259,11 +261,13 @@ Works on `node-sim`, so it can be tried before any other hardware arrives.
 - Service WiFi (Step 9) is compile-checked only; only its time-out logic is
   tested on the PC. It is protected by the network password alone
   (`SERVICE_WIFI_PASS` in `secrets.h`; the built-in default is public) and only
-  while it is switched on. The web page cannot edit programs yet. A firmware
+  while it is switched on. A firmware
   that starts but misbehaves is not rolled back automatically: keep the USB
   cable as the way back.
-- The panel menu cannot yet edit programs,
-  calibrate sensors or run a link test (console only). The display driver is
+- The panel menu cannot yet calibrate sensors or run a link test (console
+  only). Programs edited from the knob are volume runs only (litres, as with
+  `prog`); the days are chosen from a fixed list (every day, M-W-F, T-T-S,
+  Sun-Tue-Thu-Sat, Mon-Fri, weekend, or a single day). The display driver is
   compile-checked only; what the screens show is tested on the PC.
 - Valve current: a step that is too low is only reported (the no-flow fault
   stops the run); one that is too high stops everything. Nothing is checked
