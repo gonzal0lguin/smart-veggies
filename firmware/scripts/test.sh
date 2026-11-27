@@ -31,7 +31,7 @@ if [ "$1" = "build-all" ]; then
         echo "=== building $t"
         TEST=$t "$PIO" run -e test -s || { echo "FAILED: $t"; exit 1; }
     done
-    for e in node node-sim; do
+    for e in node node-sim node-core; do
         echo "=== building app: $e"
         "$PIO" run -e "$e" -s || { echo "FAILED: $e"; exit 1; }
     done

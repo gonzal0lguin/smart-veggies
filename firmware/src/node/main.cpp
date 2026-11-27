@@ -55,7 +55,9 @@ enum Source : uint8_t { SRC_CONSOLE = 1, SRC_SCHEDULE = 2, SRC_REMOTE = 3, SRC_P
 static const uint8_t flowPins[] = FLOW_PINS;
 static const uint8_t zoneFlowSensor[] = ZONE_FLOW_SENSOR;
 static const uint8_t adsAddresses[] = SOIL_ADS_ADDRESSES;
+#ifndef SOIL_NO_FALLBACK_ADC
 static const uint8_t adcPins[] = SOIL_FALLBACK_ADC_PINS;
+#endif
 static const uint8_t linkKey[] = LINK_KEY;
 static const size_t linkKeyLen = sizeof(linkKey) - 1;
 
@@ -319,10 +321,12 @@ static void readSensors() {
         soilTemp[i] = t == DEVICE_DISCONNECTED_C || t == 85.0f ? NAN : t;
     }
     probes.requestTemperatures();  // non-blocking, ready well before the next period
+#if PIN_DHT >= 0
     TempAndHumidity air = dht.getTempAndHumidity();
     bool ok = dht.getStatus() == DHTesp::ERROR_NONE;
     airTemp = ok ? air.temperature : NAN;
     airRh = ok ? air.humidity : NAN;
+#endif
 }
 #endif
 
@@ -1276,6 +1280,14 @@ static void applyValves() {
         if (!on && valves.isOpen(i)) valves.close(i);
     }
     valves.tick();
+#if PIN_VALVE_HEARTBEAT >= 0
+    // Valve-rail watchdog: the rail is powered only while this toggles, and it
+    // toggles only while a valve should be open. Runs from controlTick (loop and
+    // service WiFi transfers) and never from a timer, so frozen firmware cuts it.
+    static bool beat = false;
+    beat = valves.anyOpen() ? !beat : false;
+    digitalWrite(PIN_VALVE_HEARTBEAT, beat);
+#endif
 #ifdef VALVES_ON_EXPANDER
     setIoFault(proto::IO_VALVE_EXPANDER, !valves.driverOk(), "valve expander");
 #endif
@@ -1306,6 +1318,10 @@ static void controlTick(uint32_t now) {
 }
 
 void setup() {
+#if PIN_VALVE_HEARTBEAT >= 0
+    pinMode(PIN_VALVE_HEARTBEAT, OUTPUT);
+    digitalWrite(PIN_VALVE_HEARTBEAT, LOW);
+#endif
 #ifndef SIM
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
 #endif
@@ -1371,12 +1387,23 @@ void setup() {
         Serial.println(rtcPresent ? "RTC: found but time not set (new chip or flat coin cell)" : "RTC: DS3231 not found");
     }
     for (uint8_t i = 0; i < FLOW_COUNT; i++) flow[i].begin(flowPins[i], FLOW_PULSES_PER_LITRE);
+#if PIN_SENSOR_POWER >= 0
+    pinMode(PIN_SENSOR_POWER, OUTPUT);
+    digitalWrite(PIN_SENSOR_POWER, HIGH);  // always on for now; duty-cycling later (PLAN 4.6)
+    delay(200);                            // capacitive sensors settle
+#endif
+#ifdef SOIL_NO_FALLBACK_ADC
+    soil.begin(adsAddresses, sizeof(adsAddresses), nullptr, 0);
+#else
     soil.begin(adsAddresses, sizeof(adsAddresses), adcPins, sizeof(adcPins));
+#endif
     loadCalibration();
     probes.begin();
     probes.setWaitForConversion(false);
     probes.requestTemperatures();
+#if PIN_DHT >= 0
     dht.setup(PIN_DHT, DHTesp::DHT11);
+#endif
     Serial.printf("soil channels: %u (%s), DS18B20 probes: %u\n", soil.channels(), soil.usingAds() ? "ADS1115" : "ESP32 ADC",
                   probes.getDeviceCount());
 #endif

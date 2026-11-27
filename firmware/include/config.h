@@ -26,7 +26,7 @@
 
 // ------------------------------------------------------- Temperature sensors
 #define PIN_ONEWIRE 4      // DS18B20 data, 4.7k pull-up to 3.3 V
-#define PIN_DHT     14     // DHT11 data (module with pull-up, or 10k to 3.3 V)
+#define PIN_DHT     14     // DHT11 data (module with pull-up, or 10k to 3.3 V); -1 = none
 
 // ---------------------------------------------------------------- Flow sensors
 // YF-S201 powered from 5 V: signal MUST go through a divider (10k series,
@@ -83,6 +83,32 @@
 #define PIN_KNOB_A  26
 #define PIN_KNOB_B  32
 #define PIN_KNOB_SW 13
+
+// ------------------------------------------- Valve rail watchdog, sensor rail
+// On the core board (hardware/core) the 12 V valve rail is only powered while
+// this pin toggles (charge pump, drops ~1 s after it stops). The firmware
+// toggles it from the control loop, only while a valve should be open.
+// -1 = no such circuit (breadboard).
+#define PIN_VALVE_HEARTBEAT -1
+// Switches the 3.3 V moisture-sensor rail (high = on). -1 = always powered.
+#define PIN_SENSOR_POWER -1
+
+// ------------------------------------------------- Core board v0.1 pin moves
+// Build with -DBOARD_CORE_V01 (or uncomment) for the core board draft: the LCD
+// chip select leaves GPIO19 (microSD MISO), GPIO33 becomes the heartbeat and
+// GPIO14 the sensor rail, so the DHT11 and the ESP32 ADC fallback go.
+// #define BOARD_CORE_V01 1
+#ifdef BOARD_CORE_V01
+#undef PIN_LCD_CS
+#define PIN_LCD_CS 15
+#undef PIN_VALVE_HEARTBEAT
+#define PIN_VALVE_HEARTBEAT 33
+#undef PIN_SENSOR_POWER
+#define PIN_SENSOR_POWER 14
+#undef PIN_DHT
+#define PIN_DHT -1
+#define SOIL_NO_FALLBACK_ADC 1
+#endif
 
 // ------------------------------------------------------------------- Zones
 // Zone limits (max run time/volume, flow thresholds), which zone each moisture
